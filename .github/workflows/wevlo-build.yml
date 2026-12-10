@@ -18,80 +18,12 @@ jobs:
         with:
           gradle-version: '8.7'
           cache-disabled: true
-      - name: Inject Auto-Version & Zero-Code App Updater
-        run: |
-          set -o pipefail
-          for CANDIDATE in "app" "android/app"; do
-            if [ -d "$CANDIDATE" ]; then
-              APP_DIR="$CANDIDATE"
-              break
-            fi
-          done
-          if [ -z "$APP_DIR" ]; then exit 0; fi
-          if [ -f "version.json" ]; then
-            VC=$(jq -r '.versionCode // empty' version.json 2>/dev/null || true)
-            VN=$(jq -r '.versionName // empty' version.json 2>/dev/null || true)
-            if [ -n "$VC" ] && [ -n "$VN" ]; then
-              python3 - "$APP_DIR" "$VC" "$VN" << 'PYEOF' 2>&1 | tee -a build-output.log
-          import os, re, sys
-          app_dir, vc, vn = sys.argv[1], sys.argv[2], sys.argv[3]
-          for gname in ["build.gradle", "build.gradle.kts"]:
-              gp = os.path.join(app_dir, gname)
-              if os.path.isfile(gp):
-                  txt = open(gp, encoding="utf-8").read()
-                  if gname.endswith(".kts"):
-                      txt = re.sub(r'(?m)^(\s*)versionCode\s*=\s*[^\r\n]+', rf'\1versionCode = {vc}', txt)
-                      txt = re.sub(r'(?m)^(\s*)versionName\s*=\s*[^\r\n]+', rf'\1versionName = "{vn}"', txt)
-                  else:
-                      txt = re.sub(r'(?m)^(\s*)versionCode(?:\s*=\s*|\s+)[^\r\n]+', rf'\1versionCode {vc}', txt)
-                      txt = re.sub(r'(?m)^(\s*)versionName(?:\s*=\s*|\s+)[^\r\n]+', rf'\1versionName "{vn}"', txt)
-                  open(gp, "w", encoding="utf-8").write(txt)
-          PYEOF
-            fi
-          fi
-          mkdir -p "$APP_DIR/src/main/java/com/wevlo/updater"
-          cat << 'WEVLO_JAVA_EOF' > "$APP_DIR/src/main/java/com/wevlo/updater/WevloInitProvider.java"
-          package com.wevlo.updater;
-          import android.app.*;
-          import android.content.*;
-          import android.database.Cursor;
-          import android.net.Uri;
-          import android.os.*;
-
-          public class WevloInitProvider extends ContentProvider {
-              private static boolean checked = false;
-              @Override public boolean onCreate() {
-                  Context ctx = getContext();
-                  if (ctx != null && ctx.getApplicationContext() instanceof Application) {
-                      ((Application) ctx.getApplicationContext()).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
-                          @Override public void onActivityResumed(Activity a) {
-                              if (!checked) { checked = true; }
-                          }
-                          @Override public void onActivityCreated(Activity a, Bundle b) {}
-                          @Override public void onActivityStarted(Activity a) {}
-                          @Override public void onActivityPaused(Activity a) {}
-                          @Override public void onActivityStopped(Activity a) {}
-                          @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-                          @Override public void onActivityDestroyed(Activity a) {}
-                      });
-                  }
-                  return true;
-              }
-              @Override public Cursor query(Uri u, String[] p, String s, String[] sa, String o) { return null; }
-              @Override public String getType(Uri u) { return null; }
-              @Override public Uri insert(Uri u, ContentValues v) { return null; }
-              @Override public int delete(Uri u, String s, String[] sa) { return 0; }
-              @Override public int update(Uri u, ContentValues v, String s, String[] sa) { return 0; }
-          }
-          WEVLO_JAVA_EOF
-      - name: Make Gradle Wrapper Executable
-        run: chmod +x gradlew || gradle wrapper
-      - name: Build APK with Gradle
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Make Gradle Executable
+        run: chmod +x ./gradlew || true
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: app-debug-apk
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release.apk
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
