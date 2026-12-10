@@ -1,12 +1,12 @@
 package com.wevlo.app;
 
-import android.app.Activity;
 import android.os.Bundle;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.appcompat.app.AppCompatActivity;
 
-public class MainActivity extends Activity {
+public class MainActivity extends AppCompatActivity {
     private WebView webView;
 
     @Override
@@ -20,7 +20,6 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient());
         
-        // Load embedded web app if available, else load fallback HTML
         webView.loadUrl("file:///android_asset/index.html");
         
         setContentView(webView);
