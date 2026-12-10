@@ -18,6 +18,7 @@ import {
   buildConsoleInjectedHtml,
   fetchGithubActionsDiagnostics
 } from "./ide-editors.js";
+import { renderAiStudioPage } from "./ai-studio.js";
 import { generateWorkflowYaml, injectAndroidPermissionsToManifest } from "./gradle-analyzer.js";
 import {
   AI_PROVIDERS,
@@ -486,6 +487,7 @@ window.confirmLogout = () =>
 // ======================================================
 const sidebarMenu = [
   { route: "#/", label: "Dashboard", icon: "home" },
+  { route: "#/ai", label: "✨ AI Studio", icon: "sparkles" },
   { route: "#/github-build", label: "GitHub IDE", icon: "github" },
   { route: "#/projects", label: "My Projects", icon: "folder" },
   { route: "#/editor", label: "Web Editor", icon: "code-2" },
@@ -593,6 +595,8 @@ window.confirmCreateProject = () => {
   window.closeNewProjectModal();
   window.navigate(state.modalType === "webview" ? "#/web2app" : "#/editor");
 };
+// === END: app.js — PART 1 OF 2 ===
+// === START: app.js — PART 2 OF 2 ===
 
 // ======================================================
 // 6. GitHub REST API & Pro Web2App / HTML APK Pipeline
@@ -911,8 +915,6 @@ async function runGithubApkPipeline({ repoName, appName, pkgName, versionName = 
     logs.innerHTML += `<div class="text-rose-600 font-bold">${escapeXml(e.message)}</div>`;
   }
 }
-// === END: app.js — PART 1 OF 2 ===
-// === START: app.js — PART 2 OF 2 ===
 
 // ======================================================
 // 7. Mobile-First Studio Pages
@@ -952,7 +954,7 @@ function renderDashboard() {
             Build &amp; Update Apps <span class="text-violet-700">From Mobile</span>
           </h1>
           <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Java, Kotlin, Flutter, Capacitor &amp; Python — Auto AI Models, Live GitHub Error Console, Fixed Keystore ও ZIP Export!
+            Java, Kotlin, Flutter, Capacitor &amp; Python — AI Studio Agent, Live GitHub Error Console, Fixed Keystore ও ZIP Export!
           </p>
         </div>
         <div class="icon-box-purple w-12 h-12 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center shrink-0">
@@ -961,16 +963,19 @@ function renderDashboard() {
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-5">
+        <button onclick="navigate('#/ai')" class="ai-pill py-3.5 px-5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2">
+          <i data-lucide="sparkles" class="w-4 h-4"></i> ✨ AI App Builder
+        </button>
         <button onclick="openNewProjectModal()" class="btn-purple py-3.5 px-5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2">
           <i data-lucide="plus-circle" class="w-4 h-4"></i> Create New App
-        </button>
-        <button onclick="navigate('#/github-build')" class="bg-white/95 text-slate-900 border border-[#e3dff2] py-3.5 px-5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition">
-          <i data-lucide="github" class="w-4 h-4"></i> GitHub Cloud IDE
         </button>
       </div>
     </div>
 
     <div class="flex md:hidden items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+      <button onclick="navigate('#/ai')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
+        <i data-lucide="sparkles" class="w-4 h-4 text-violet-600"></i> AI Studio
+      </button>
       <button onclick="navigate('#/github-build')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
         <i data-lucide="upload-cloud" class="w-4 h-4 text-violet-600"></i> Import ZIP
       </button>
@@ -979,9 +984,6 @@ function renderDashboard() {
       </button>
       <button onclick="exportAllProjectsZip()" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
         <i data-lucide="archive" class="w-4 h-4 text-emerald-500"></i> All ZIP
-      </button>
-      <button onclick="navigate('#/privacy-gen')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
-        <i data-lucide="file-check-2" class="w-4 h-4 text-amber-500"></i> Privacy Gen
       </button>
     </div>
 
@@ -998,9 +1000,9 @@ function renderDashboard() {
         <span class="w-11 h-11 rounded-2xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0"><i data-lucide="history" class="w-5 h-5"></i></span>
         <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">APK Builds</p><p class="text-xl font-extrabold leading-tight">${buildCount}</p></div>
       </div>
-      <div onclick="navigate('#/settings')" class="wevlo-card wevlo-card-hover p-4 flex items-center gap-3 cursor-pointer">
-        <span class="w-11 h-11 rounded-2xl bg-amber-500/12 text-amber-500 flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
-        <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">AI &amp; GitHub</p><p class="text-sm font-extrabold truncate">${getAiConfig().apiKey ? "AI Ready" : state.githubToken ? "Git Ready" : "Setup"}</p></div>
+      <div onclick="navigate('#/ai')" class="wevlo-card wevlo-card-hover p-4 flex items-center gap-3 cursor-pointer">
+        <span class="w-11 h-11 rounded-2xl ai-pill flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
+        <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">AI Studio</p><p class="text-sm font-extrabold truncate">${getAiConfig().apiKey ? "Chat & Build" : "Setup Key"}</p></div>
       </div>
     </div>
 
@@ -1025,13 +1027,13 @@ function renderDashboard() {
       <h2 class="font-extrabold text-sm sm:text-base flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-600"></i> Quick Tools</h2>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         ${[
+          ["AI Studio", "Chat & Build Apps", "sparkles", "ai-pill", "navigate('#/ai')"],
           ["New Project", "Create Web App", "rocket", "bg-violet-500/12 text-violet-600", "openNewProjectModal()"],
           ["Web Editor", "AI + JS Console", "code-2", "bg-sky-500/12 text-sky-600", "navigate('#/editor')"],
           ["GitHub IDE", "Logs & Icon Studio", "github", "bg-slate-500/12 text-main", "navigate('#/github-build')"],
           ["Website to App", "Web2App Pro", "globe", "bg-emerald-500/12 text-emerald-600", "navigate('#/web2app')"],
           ["Build APK", "Permissions + APK", "smartphone", "bg-rose-500/12 text-rose-500", "navigate('#/build')"],
           ["Build History", "APKs & QR Share", "history", "bg-indigo-500/12 text-indigo-600", "navigate('#/builds')"],
-          ["Templates", "Ready Starter Apps", "layout-grid", "bg-amber-500/12 text-amber-500", "navigate('#/templates')"],
           ["AI & Settings", "Auto Models + Keys", "settings", "bg-cyan-500/12 text-cyan-600", "navigate('#/settings')"]
         ].map(([l, sub, ic, bg, act]) => `
           <button onclick="${act}" class="surface-soft border border-soft wevlo-card-hover rounded-2xl p-3 flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2 text-left">
@@ -1055,7 +1057,10 @@ function renderProjects() {
           <h2 class="text-lg font-extrabold">No web projects yet</h2>
           <p class="text-xs text-muted">Create an HTML, Multi-File, or WebView app to get started.</p>
         </div>
-        <button onclick="openNewProjectModal()" class="btn-purple px-6 py-3 rounded-2xl text-xs font-bold">+ Create Project</button>
+        <div class="flex justify-center gap-2">
+          <button onclick="openNewProjectModal()" class="btn-purple px-5 py-3 rounded-2xl text-xs font-bold">+ Create Project</button>
+          <button onclick="navigate('#/ai')" class="ai-pill px-5 py-3 rounded-2xl text-xs font-bold">✨ Build with AI</button>
+        </div>
       </div>`;
   }
   return `
@@ -1064,6 +1069,7 @@ function renderProjects() {
         <h1 class="text-lg sm:text-xl font-extrabold">My Projects (${filtered.length})</h1>
         <div class="flex items-center gap-2">
           <button onclick="exportAllProjectsZip()" class="surface-card border border-emerald-500/40 text-emerald-700 px-3.5 py-2.5 rounded-2xl text-xs font-bold shrink-0">📦 Export ALL (.zip)</button>
+          <button onclick="navigate('#/ai')" class="ai-pill px-3.5 py-2.5 rounded-2xl text-xs font-bold shrink-0">✨ AI Build</button>
           <button onclick="openNewProjectModal()" class="btn-purple px-4 py-2.5 rounded-2xl text-xs font-bold shrink-0">+ New</button>
         </div>
       </div>
@@ -1809,7 +1815,8 @@ window.render = function render() {
 
   const isFullIde =
     (state.route === "#/editor" && !!getActiveProject()) ||
-    (state.route === "#/github-build" && !!state.ghIdeOpen && !!state.selectedGhRepo);
+    (state.route === "#/github-build" && !!state.ghIdeOpen && !!state.selectedGhRepo) ||
+    state.route === "#/ai";
 
   const headerEl = document.querySelector("header");
   const sidebarEl = document.getElementById("sidebar");
@@ -1820,6 +1827,20 @@ window.render = function render() {
   if (bnavEl) bnavEl.classList.toggle("hidden", isFullIde);
   if (c?.parentElement) c.parentElement.className = isFullIde ? "flex-1 flex flex-col min-w-0" : "flex-1 flex flex-col min-w-0 pb-28 lg:pb-8";
   if (c) c.className = isFullIde ? "w-full min-h-screen p-0" : "max-w-5xl w-full mx-auto px-3.5 sm:px-5 py-4 sm:py-5 space-y-4 sm:space-y-5";
+
+  if (state.route === "#/ai") {
+    c.innerHTML = renderAiStudioPage({
+      state,
+      saveProjects,
+      ghFetch,
+      showToast: window.showToast,
+      render: window.render,
+      navigate: window.navigate,
+      loadGithubRepos: window.loadGithubRepos
+    });
+    if (window.lucide) window.lucide.createIcons();
+    return;
+  }
 
   const extraHtml = renderExtraPages({
     state,
