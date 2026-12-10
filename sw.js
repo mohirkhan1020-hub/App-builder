@@ -1,4 +1,4 @@
-const CACHE_NAME = "wevlo-studio-v3";
+const CACHE_NAME = "wevlo-studio-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -11,6 +11,7 @@ const SHELL_ASSETS = [
   "./pages-extra.js",
   "./wevlo-pro-engine.js",
   "./studio-tools.js",
+  "./ai-studio.js",
   "./firebase-sync.js"
 ];
 
@@ -35,10 +36,8 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Never intercept API calls (GitHub, Firebase, AI APIs, raw files)
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for studio shell so code updates appear immediately
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -50,4 +49,4 @@ self.addEventListener("fetch", (event) => {
       })
       .catch(() => caches.match(req).then((cached) => cached || caches.match("./index.html")))
   );
-});// Created with Wevlo Studio
+});
