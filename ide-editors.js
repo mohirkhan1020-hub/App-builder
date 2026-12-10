@@ -1,4 +1,4 @@
-// === START: ide-editors.js — PART 1 OF 3 ===
+// === START: ide-editors.js — PART 1 OF 4 ===
 
 import {
   APP_FRAMEWORKS,
@@ -154,8 +154,32 @@ function sanitizeRepoName(raw) {
 }
 
 // ======================================================
-// Exact GitHub Actions Log & Annotations Diagnostics Fetcher
+// Exact Failed Step Log Extractor (Skips Runner Provisioner Noise!)
 // ======================================================
+function extractFocusedFailureLog(fullRawLog = "") {
+  const clean = stripAnsiCodes(fullRawLog || "");
+  if (!clean) return "";
+  const lines = clean.split("\n");
+
+  // Remove the noisy "Runner Image Provisioner" / "Operating System" header & "Post " teardown
+  const startIdx = lines.findIndex((l) => /^##\[group\]Run\s|^>\s*Task\s|^FAILURE:|^\*\s*What went wrong:|^\s*Building|^##\[error\]/i.test(l.trim()));
+  const trimmedLines = startIdx > 0 ? lines.slice(startIdx) : lines;
+
+  // Strip trailing Post-job cleanup lines so the actual Gradle/Compiler failure stays right at the bottom/top
+  const postIdx = trimmedLines.findIndex((l, idx) => idx > 15 && /^Post job cleanup\.|^##\[group\]Post\s/i.test(l.trim()));
+  const coreLines = postIdx > 10 ? trimmedLines.slice(0, postIdx) : trimmedLines;
+  const coreText = coreLines.join("\n");
+
+  // If there's a Gradle FAILURE: or Execution failed block, highlight it at the top!
+  const failIdx = coreLines.findIndex((l) => /FAILURE:|Execution failed for task|\*\s*What went wrong:|##\[error\]|error:\s/i.test(l));
+  if (failIdx >= 0) {
+    const sliceStart = Math.max(0, failIdx - 12);
+    const focused = coreLines.slice(sliceStart).join("\n");
+    return focused.slice(-10000);
+  }
+  return coreText.slice(-10000);
+}
+
 export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, githubToken }) {
   const result = { steps: [], annotations: [], rawLogText: "", compilerErrors: [], importantErrors: [] };
   if (!repoFull || !runId || !githubToken) return result;
@@ -190,7 +214,7 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
         });
         if (res.ok) {
           const txt = await res.text();
-          if (txt && txt.length > 20) result.rawLogText = stripAnsiCodes(txt);
+          if (txt && txt.length > 20) result.rawLogText = extractFocusedFailureLog(txt);
         }
       } catch {}
     }
@@ -208,7 +232,7 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
           const JSZip = await ensureJSZip();
           const zip = await JSZip.loadAsync(await res.blob());
           const entry = Object.values(zip.files).find((f) => !f.dir);
-          if (entry) result.rawLogText = stripAnsiCodes(await entry.async("text"));
+          if (entry) result.rawLogText = extractFocusedFailureLog(await entry.async("text"));
         }
       }
     } catch {}
@@ -219,7 +243,7 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
       const logAsset = (await ghFetch(`/repos/${repoFull}/releases/tags/log-latest`)).assets?.find((a) => a.name === "build-output.log");
       if (logAsset) {
         const logTxt = await (await fetch(logAsset.url, { headers: { Authorization: "Bearer " + githubToken, Accept: "application/octet-stream" }, cache: "no-store" })).text();
-        if (logTxt) result.rawLogText = stripAnsiCodes(logTxt);
+        if (logTxt) result.rawLogText = extractFocusedFailureLog(logTxt);
       }
     } catch {}
   }
@@ -231,7 +255,7 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
   }
 
   const parsed = extractCompilerErrors(result.rawLogText || "");
-  result.compilerErrors = [...result.annotations, ...parsed].slice(0, 30);
+  result.compilerErrors = [...parsed, ...result.annotations].slice(0, 30);
   result.importantErrors = extractImportantErrorLines(result.rawLogText || "");
   return result;
 }
@@ -264,7 +288,7 @@ export function buildConsoleInjectedHtml(htmlBody = "", cssBody = "", jsBody = "
 }
 
 // ======================================================
-// 1. Full-Screen Pro Mobile Web Code Editor (Cursor Inline Edit + Multi-File Agent + Self-Healing Console)
+// 1. Full-Screen Pro Mobile Web Code Editor (With Docked Cursor AI Panel + Inline Edit + Self-Healing Console)
 // ======================================================
 export function renderProCodeEditor(ctx) {
   const { state, saveProjects, navigate, showToast, render } = ctx;
@@ -288,6 +312,8 @@ export function renderProCodeEditor(ctx) {
   const activeFile = files.find((f) => f.name === state.edActiveFile) || files[0];
   if (!state.edConsoleLogs) state.edConsoleLogs = [];
   if (state.edConsoleOpen === undefined) state.edConsoleOpen = false;
+  if (!state.edAiChatMsgs) state.edAiChatMsgs = [];
+  if (state.edAiAutopilot === undefined) state.edAiAutopilot = true;
 
   if (!window.__wevloConsoleListenerAttached) {
     window.__wevloConsoleListenerAttached = true;
@@ -388,7 +414,6 @@ export function renderProCodeEditor(ctx) {
     cm.focus();
   };
 
-  // Cursor Inline Edit (Ctrl+K style) inside Web Editor
   window.runWebCursorInlineEdit = async () => {
     flushWebEditorBuffer();
     const promptTxt = document.getElementById("webInlineInp")?.value.trim();
@@ -437,16 +462,26 @@ export function renderProCodeEditor(ctx) {
     showToast("Reverted changes.", "info");
   };
 
-  // Cursor Multi-File Agent inside Web Editor (Reads ALL files + JS Console Errors)
   window.runWebAiPrompt = async (forcedPrompt = null, autoApplyAndRun = false) => {
+    if (state.edAiLoading) return;
     flushWebEditorBuffer();
-    const promptTxt = (forcedPrompt !== null ? forcedPrompt : document.getElementById("webAiPromptInp")?.value || "").trim();
+    const inp = document.getElementById("webAiPromptInp");
+    const promptTxt = (forcedPrompt !== null ? forcedPrompt : inp?.value || "").trim();
     if (!promptTxt) return showToast("Enter a prompt for Cursor AI!", "error");
-    state.edAiPrompt = promptTxt;
+    if (inp && forcedPrompt === null) inp.value = "";
+
+    state.edAiChatMsgs.push({ role: "user", text: promptTxt });
+    const aiMsg = { role: "assistant", text: "", displayText: "", files: [], streaming: true };
+    state.edAiChatMsgs.push(aiMsg);
     state.edAiLoading = true;
-    state.edAiResponse = "";
-    state.edAiFiles = [];
     render();
+
+    const scrollAi = () => {
+      const box = document.getElementById("webAiChatBox");
+      if (box) box.scrollTop = box.scrollHeight;
+    };
+    scrollAi();
+
     try {
       const ctxFiles = files.map((f) => `===FILE: ${f.name}===\n${(f.content || "").slice(0, 4500)}\n===END_FILE===`).join("\n\n");
       const errLogs = (state.edConsoleLogs || []).filter((l) => l.level === "error").slice(-8);
@@ -454,48 +489,66 @@ export function renderProCodeEditor(ctx) {
         mode: "builder",
         fileContext: `WEB PROJECT: ${proj.name}\nACTIVE FILE: ${activeFile.name}\n\n${ctxFiles}${errLogs.length ? `\n\n[JS CONSOLE ERRORS]\n${errLogs.map((e) => e.text).join("\n")}` : ""}`
       });
-      const reply = await streamStudioAIChat([{ role: "user", text: promptTxt }], sysPrompt, (_d, full) => {
-        const el = document.getElementById("webAiLiveStream");
-        if (el) el.innerHTML = formatAiMarkdownSafe(parseAiAgentResponse(full).summaryText || "Writing code...");
-      });
-      const parsed = parseAiAgentResponse(reply);
-      state.edAiResponse = parsed.summaryText || reply;
-      state.edAiFiles = parsed.files;
-      state.edAiExtractedCode = parsed.files[0]?.content || extractCodeBlockFromAi(reply);
 
-      if (autoApplyAndRun && parsed.files.length > 0) {
-        window.applyAllWebAiFiles(true);
-        return;
+      const full = await streamStudioAIChat(state.edAiChatMsgs.slice(0, -1).slice(-10), sysPrompt, (_d, curFull) => {
+        const parsed = parseAiAgentResponse(curFull);
+        aiMsg.text = curFull;
+        aiMsg.displayText = parsed.summaryText;
+        const liveEl = document.getElementById(`webAiLive_${state.edAiChatMsgs.length - 1}`);
+        if (liveEl) {
+          liveEl.innerHTML = formatAiMarkdownSafe(parsed.summaryText || "Writing code...");
+          scrollAi();
+        }
+      });
+
+      const parsed = parseAiAgentResponse(full);
+      aiMsg.streaming = false;
+      aiMsg.text = full;
+      aiMsg.displayText = parsed.summaryText || full;
+      aiMsg.files = parsed.files;
+
+      if ((state.edAiAutopilot || autoApplyAndRun) && parsed.files.length > 0) {
+        for (const af of parsed.files) {
+          const cleanName = af.path.replace(/^www\//, "");
+          const existing = files.find((x) => x.name === cleanName);
+          if (existing) existing.content = af.content;
+          else files.push({ name: cleanName, lang: cleanName.split(".").pop().toUpperCase(), content: af.content });
+        }
+        syncProjectPreviewData(proj);
+        saveProjects();
+        aiMsg.autoApplied = true;
+        showToast(`🤖 Cursor AI updated ${parsed.files.length} file(s)!`, "success");
+        if (autoApplyAndRun) {
+          state.edConsoleLogs = [];
+          state.edQuickPreview = true;
+        }
       }
     } catch (err) {
-      state.edAiResponse = "Error: " + err.message;
+      aiMsg.streaming = false;
+      aiMsg.displayText = "❌ Error: " + err.message;
     }
     state.edAiLoading = false;
     render();
+    scrollAi();
   };
 
-  window.applyAllWebAiFiles = (reopenPreview = false) => {
-    const aiFiles = state.edAiFiles || [];
-    if (!aiFiles.length && state.edAiExtractedCode) {
-      activeFile.content = state.edAiExtractedCode;
-    } else {
-      for (const af of aiFiles) {
-        const cleanName = af.path.replace(/^www\//, "");
-        const existing = files.find((x) => x.name === cleanName);
-        if (existing) existing.content = af.content;
-        else files.push({ name: cleanName, lang: cleanName.split(".").pop().toUpperCase(), content: af.content });
-      }
+  window.applyWebAiMsgFiles = (msgIdx, reopenPreview = false) => {
+    const aiFiles = state.edAiChatMsgs[msgIdx]?.files || [];
+    if (!aiFiles.length) return;
+    for (const af of aiFiles) {
+      const cleanName = af.path.replace(/^www\//, "");
+      const existing = files.find((x) => x.name === cleanName);
+      if (existing) existing.content = af.content;
+      else files.push({ name: cleanName, lang: cleanName.split(".").pop().toUpperCase(), content: af.content });
     }
     syncProjectPreviewData(proj);
     saveProjects();
-    state.edAiModalOpen = false;
-    state.edAiLoading = false;
     if (reopenPreview) {
       state.edConsoleLogs = [];
       state.edQuickPreview = true;
     }
     render();
-    showToast(`✓ Applied ${aiFiles.length || 1} file(s) to "${proj.name}"!`, "success");
+    showToast(`✓ Applied ${aiFiles.length} file(s) to "${proj.name}"!`, "success");
   };
 
   window.autoFixWebConsoleErrors = async () => {
@@ -516,7 +569,7 @@ export function renderProCodeEditor(ctx) {
   const hasConsoleErr = (state.edConsoleLogs || []).some((l) => l.level === "error");
 
   requestAnimationFrame(() => {
-    if (!state.edQuickPreview && !state.edDrawerOpen && !state.edAiModalOpen) {
+    if (!state.edQuickPreview && !state.edDrawerOpen) {
       mountCodeMirror({
         hostId: "proCmHost",
         value: activeFile.content || "",
@@ -544,10 +597,9 @@ export function renderProCodeEditor(ctx) {
           <span class="font-extrabold text-sm sm:text-base truncate pl-1">${escapeAttr(proj.name)}</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
-          <button onclick="state.edInlineOpen=!state.edInlineOpen; render()" title="Cursor Inline Edit (Ctrl+K)" class="px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95 ${state.edInlineOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-sky-300"}">⌘K Edit</button>
-          <button onclick="state.edAiModalOpen=true; render()" title="Cursor Multi-File Agent" class="ai-pill px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95">✨ Agent</button>
+          <button onclick="state.edInlineOpen=!state.edInlineOpen; render()" title="Cursor Inline Edit" class="px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95 ${state.edInlineOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-sky-300"}">⌘K</button>
+          <button onclick="flushWebEditorBuffer?.(); state.edAiModalOpen=!state.edAiModalOpen; render()" title="Docked Cursor AI Panel" class="ai-pill px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95">✨ AI</button>
           <button onclick="state.edFindOpen=!state.edFindOpen; render()" title="Find & Replace" class="p-2 rounded-xl ${state.edFindOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-slate-200"} active:scale-95 transition"><i data-lucide="search" class="w-4 h-4"></i></button>
-          <button onclick="cmToolbarAct('format')" title="Format Code" class="hidden sm:inline-flex p-2 rounded-xl bg-[#27234a] text-sky-300 active:scale-95 transition"><i data-lucide="sparkles" class="w-4 h-4"></i></button>
           <button onclick="saveWebEditorNow()" title="Save" class="p-2 rounded-xl bg-[#27234a] text-emerald-300 active:scale-95 transition"><i data-lucide="save" class="w-4 h-4"></i></button>
           <button onclick="previewWebEditorNow()" title="Run Preview" class="btn-purple px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1"><i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i><span>Run</span></button>
           <button onclick="buildWebEditorNow()" title="Build APK" class="p-2 rounded-xl bg-[#27234a] text-purple-300 active:scale-95 transition"><i data-lucide="rocket" class="w-4 h-4"></i></button>
@@ -556,7 +608,7 @@ export function renderProCodeEditor(ctx) {
 
       ${state.edInlineOpen ? `
       <div class="bg-[#1b1836] border-b border-violet-500/40 px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs shrink-0">
-        <input id="webInlineInp" value="${escapeAttr(state.edInlinePrompt || "")}" onkeydown="if(event.key==='Enter') runWebCursorInlineEdit()" placeholder="Cursor Edit: কী পরিবর্তন করবেন লিখুন (e.g. add dark mode)..." class="bg-[#100e20] border border-violet-500/50 rounded-xl px-3 py-2 text-white flex-1 min-w-[160px]" />
+        <input id="webInlineInp" value="${escapeAttr(state.edInlinePrompt || "")}" onkeydown="if(event.key==='Enter') runWebCursorInlineEdit()" placeholder="Cursor Edit: কী পরিবর্তন করবেন লিখুন..." class="bg-[#100e20] border border-violet-500/50 rounded-xl px-3 py-2 text-white flex-1 min-w-[160px]" />
         <button onclick="runWebCursorInlineEdit()" ${state.edInlineBusy ? "disabled" : ""} class="ai-pill px-3.5 py-2 rounded-xl font-bold shrink-0">${state.edInlineBusy ? "Editing..." : "✨ Apply"}</button>
         ${state.edInlinePendingAccept ? `<button onclick="acceptWebInlineEdit()" class="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">✓ Accept</button><button onclick="rejectWebInlineEdit()" class="px-3 py-2 rounded-xl bg-rose-600/80 text-white font-bold">↺ Undo</button>` : ""}
       </div>` : ""}
@@ -570,36 +622,64 @@ export function renderProCodeEditor(ctx) {
         <button onclick="webReplaceAll()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/30 text-emerald-300 font-bold">All</button>
       </div>` : ""}
 
-      <!-- File Tabs + Quick Clipboard Actions -->
-      <div class="bg-[#1b1836] px-2 pt-1.5 flex items-center justify-between gap-2 border-b border-[#2b264e] shrink-0">
-        <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          ${files.map((f) => `<button data-fname="${escapeAttr(f.name)}" onclick="selectEdFile(this.dataset.fname)" class="px-3.5 py-2 rounded-t-xl text-xs font-bold shrink-0 transition ${f.name === activeFile.name ? "bg-[#282a36] text-white border-t-2 border-violet-500" : "text-slate-400 hover:text-slate-200"}">${escapeAttr(f.name)}</button>`).join("")}
+      <!-- Main Split Workspace: Code Editor + Docked Cursor AI Panel -->
+      <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div class="bg-[#1b1836] px-2 pt-1.5 flex items-center justify-between gap-2 border-b border-[#2b264e] shrink-0">
+            <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              ${files.map((f) => `<button data-fname="${escapeAttr(f.name)}" onclick="selectEdFile(this.dataset.fname)" class="px-3.5 py-2 rounded-t-xl text-xs font-bold shrink-0 transition ${f.name === activeFile.name ? "bg-[#282a36] text-white border-t-2 border-violet-500" : "text-slate-400 hover:text-slate-200"}">${escapeAttr(f.name)}</button>`).join("")}
+            </div>
+            <div class="flex items-center gap-1 pb-1 shrink-0">
+              <button onclick="cmToolbarAct('all')" class="px-2 py-1.5 rounded-lg bg-[#27234a] text-[10px] font-bold text-slate-200">All</button>
+              <button onclick="cmToolbarAct('clear')" class="px-2 py-1.5 rounded-lg bg-rose-500/20 text-[10px] font-bold text-rose-300">Clr</button>
+              <button onclick="cmToolbarAct('paste')" class="px-2 py-1.5 rounded-lg bg-emerald-500/20 text-[10px] font-bold text-emerald-300">Paste</button>
+              <button onclick="cmToolbarAct('copy')" class="px-2 py-1.5 rounded-lg bg-[#27234a] text-[10px] font-bold text-slate-200">Copy</button>
+            </div>
+          </div>
+
+          <div id="proCmHost" class="flex-1 min-h-0 overflow-hidden bg-[#282a36]"></div>
+
+          <div class="bg-[#1b1836] px-2 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-[#2b264e] shrink-0">
+            <button onclick="cmToolbarAct('undo')" class="px-3 h-9 rounded-xl bg-[#27234a] text-amber-300 text-sm font-bold shrink-0">↶</button>
+            <button onclick="cmToolbarAct('redo')" class="px-3 h-9 rounded-xl bg-[#27234a] text-amber-300 text-sm font-bold shrink-0">↷</button>
+            ${[["Tab", "TAB"], ["{ }", "{}"], ["( )", "()"], ["[ ]", "[]"], ['" "', '""'], ["< >", "<>"], [";", ";"], ["=", "="]].map(([lbl, val]) => `<button onclick='insertWebSymbol(${JSON.stringify(val)})' class="px-3 h-9 rounded-xl bg-[#27234a] text-white font-mono text-xs font-bold shrink-0">${lbl}</button>`).join("")}
+          </div>
+
+          <div class="bg-[#0e0c1a] px-3.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex justify-between text-[11px] text-slate-400 shrink-0">
+            <span id="webCursorPos">${activeFile.lang}  Ln 1, Col 1</span>
+            <span class="text-emerald-400 font-semibold">● Auto-Saved</span>
+          </div>
         </div>
-        <div class="flex items-center gap-1 pb-1 shrink-0">
-          <button onclick="cmToolbarAct('all')" class="px-2.5 py-1.5 rounded-lg bg-[#27234a] text-[10px] font-bold text-slate-200 active:scale-95">All</button>
-          <button onclick="cmToolbarAct('clear')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/20 text-[10px] font-bold text-rose-300 active:scale-95">Clear</button>
-          <button onclick="cmToolbarAct('paste')" class="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-[10px] font-bold text-emerald-300 active:scale-95">Paste</button>
-          <button onclick="cmToolbarAct('copy')" class="px-2.5 py-1.5 rounded-lg bg-[#27234a] text-[10px] font-bold text-slate-200 active:scale-95">Copy</button>
-        </div>
+
+        ${state.edAiModalOpen ? `
+        <div class="h-[52%] lg:h-full w-full lg:w-[370px] bg-[#141128] border-t lg:border-t-0 lg:border-l border-violet-500/40 flex flex-col shrink-0">
+          <div class="px-3 py-2.5 bg-[#191632] border-b border-[#2b264e] flex items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="font-extrabold text-purple-200">⚡ Cursor AI</span>
+              <span class="px-2 py-0.5 rounded-full bg-violet-600/25 text-purple-200 text-[10px] font-bold truncate">${files.length} files in view</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="state.edAiAutopilot=!state.edAiAutopilot; render()" class="px-2 py-1 rounded-lg text-[10px] font-bold ${state.edAiAutopilot ? "bg-emerald-600/30 text-emerald-300" : "bg-[#27234a] text-slate-300"}">${state.edAiAutopilot ? "🤖 Auto" : "Manual"}</button>
+              <button onclick="state.edAiModalOpen=false; render()" class="p-1.5 rounded-lg bg-[#27234a]"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
+            </div>
+          </div>
+          <div id="webAiChatBox" class="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+            ${state.edAiChatMsgs.length === 0 ? `<div class="p-3 rounded-2xl bg-[#191632] border border-[#2c2754] text-slate-300 space-y-1"><b class="text-purple-300">Cursor AI Ready</b><p class="text-[11px] text-slate-400">আমি আপনার ${files.length}টি ফাইল দেখতে পাচ্ছি। যা বদলাতে বা ঠিক করতে চান লিখুন — আমি সরাসরি কোড আপডেট করে দেব!</p></div>` : state.edAiChatMsgs.map((m, idx) => `
+              <div class="flex flex-col ${m.role === "user" ? "items-end" : "items-start"} gap-1.5">
+                <div class="max-w-[92%] rounded-2xl px-3 py-2 ${m.role === "user" ? "btn-purple text-white" : "bg-[#191632] border border-[#2d2854] text-slate-100"}">
+                  <div id="webAiLive_${idx}" class="whitespace-pre-wrap break-words">${m.role === "user" ? escHtmlLocal(m.text) : formatAiMarkdownSafe(m.displayText || "Thinking...")}</div>
+                  ${m.autoApplied ? `<div class="mt-1.5 text-[10px] text-emerald-300 font-bold">🤖 Auto-Applied to project!</div>` : ""}
+                </div>
+                ${(m.files || []).length && !m.streaming ? `<div class="flex flex-wrap gap-1.5"><button onclick="applyWebAiMsgFiles(${idx}, false)" class="px-2.5 py-1 rounded-lg bg-[#27234a] text-purple-200 font-bold text-[10px]">⚡ Apply (${m.files.length})</button><button onclick="applyWebAiMsgFiles(${idx}, true)" class="btn-purple px-2.5 py-1 rounded-lg font-bold text-[10px]">▶ Apply &amp; Run</button></div>` : ""}
+              </div>`).join("")}
+          </div>
+          <div class="p-2.5 bg-[#17142e] border-t border-[#2b264e] flex items-end gap-1.5">
+            <textarea id="webAiPromptInp" rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); runWebAiPrompt();}" placeholder="এডিটর AI-কে বলুন কী পরিবর্তন করতে হবে..." class="flex-1 bg-[#100e20] border border-[#342f61] rounded-xl px-3 py-2 text-xs text-white resize-none"></textarea>
+            <button onclick="runWebAiPrompt()" ${state.edAiLoading ? "disabled" : ""} class="ai-pill px-3.5 py-2 rounded-xl text-xs font-bold shrink-0">${state.edAiLoading ? "..." : "Send"}</button>
+          </div>
+        </div>` : ""}
       </div>
 
-      <!-- CodeMirror Host -->
-      <div id="proCmHost" class="flex-1 min-h-0 overflow-hidden bg-[#282a36]"></div>
-
-      <!-- Thumb-Friendly Mobile Symbol Bar -->
-      <div class="bg-[#1b1836] px-2 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-[#2b264e] shrink-0">
-        <button onclick="cmToolbarAct('undo')" class="px-3 h-10 rounded-xl bg-[#27234a] text-amber-300 text-sm font-bold shrink-0 active:scale-95">↶</button>
-        <button onclick="cmToolbarAct('redo')" class="px-3 h-10 rounded-xl bg-[#27234a] text-amber-300 text-sm font-bold shrink-0 active:scale-95">↷</button>
-        ${[["Tab", "TAB"], ["{ }", "{}"], ["( )", "()"], ["[ ]", "[]"], ['" "', '""'], ["< >", "<>"], [";", ";"], ["=", "="]].map(([lbl, val]) => `<button onclick='insertWebSymbol(${JSON.stringify(val)})' class="px-3.5 h-10 rounded-xl bg-[#27234a] text-white font-mono text-xs font-bold shrink-0 active:scale-95">${lbl}</button>`).join("")}
-      </div>
-
-      <!-- Status Strip -->
-      <div class="bg-[#0e0c1a] px-3.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex justify-between text-[11px] text-slate-400 shrink-0">
-        <span id="webCursorPos">${activeFile.lang}  Ln 1, Col 1</span>
-        <span class="text-emerald-400 font-semibold">● Auto-Saved</span>
-      </div>
-
-      <!-- File Drawer (With Single & ALL ZIP Export) -->
       ${state.edDrawerOpen ? `
         <div class="absolute inset-0 z-40 flex">
           <div class="w-72 bg-[#17142e] text-slate-100 h-full flex flex-col justify-between p-4 shadow-2xl border-r border-[#2b264e]">
@@ -630,23 +710,6 @@ export function renderProCodeEditor(ctx) {
           <div onclick="toggleEdDrawer(false)" class="flex-1 bg-black/55 backdrop-blur-xs"></div>
         </div>` : ""}
 
-      <!-- Web Editor Cursor Multi-File Agent Modal -->
-      ${state.edAiModalOpen ? `
-        <div onclick="if(event.target===this){state.edAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3">
-          <div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs">
-            <div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div>
-            <div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ Cursor Agent (${files.length} Files)</h3><button onclick="state.edAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-            <textarea id="webAiPromptInp" rows="3" placeholder="পুরো প্রজেক্টের জন্য নতুন ফিচার যোগ করতে বা সব বাগ ফিক্স করতে বলুন..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.edAiPrompt || "")}</textarea>
-            <div class="flex flex-wrap gap-2">
-              <button onclick="runWebAiPrompt(null, false)" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Generate</button>
-              <button onclick="runWebAiPrompt(null, true)" class="btn-purple px-4 py-2.5 rounded-xl font-bold">🤖 Auto-Apply &amp; Run</button>
-              <button onclick="state.edAiModalOpen=false; navigate('#/settings')" class="px-3.5 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ AI Key</button>
-            </div>
-            ${state.edAiLoading ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2"><div class="flex items-center gap-2 text-purple-300 font-bold"><span class="spinner"></span> Cursor AI working...</div><div id="webAiLiveStream" class="text-slate-200 leading-relaxed max-h-48 overflow-y-auto"></div></div>` : state.edAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><div class="text-slate-200 max-h-44 overflow-y-auto leading-relaxed">${formatAiMarkdownSafe(state.edAiResponse)}</div>${(state.edAiFiles || []).length ? `<div class="space-y-1">${state.edAiFiles.map((f) => `<div class="px-3 py-1.5 rounded-xl bg-[#191632] text-sky-300 font-mono text-[11px] flex justify-between"><span>${escapeAttr(f.path)}</span><span class="text-emerald-300">+${f.lines} lines</span></div>`).join("")}</div>` : ""}${(state.edAiFiles || []).length || state.edAiExtractedCode ? `<div class="grid grid-cols-2 gap-2"><button onclick="applyAllWebAiFiles(false)" class="btn-purple py-2.5 rounded-xl font-bold">⚡ Apply All</button><button onclick="applyAllWebAiFiles(true)" class="bg-emerald-600 text-white py-2.5 rounded-xl font-bold">▶ Apply &amp; Run</button></div>` : ""}</div>` : ""}
-          </div>
-        </div>` : ""}
-
-      <!-- Quick Live Preview + Self-Healing JS Console -->
       ${state.edQuickPreview ? `
         <div class="fixed inset-0 z-50 bg-white text-slate-900 flex flex-col">
           <div class="h-14 px-3 bg-[#17142e] text-white border-b border-[#2b264e] flex items-center justify-between gap-2 shrink-0">
@@ -677,8 +740,9 @@ export function renderProCodeEditor(ctx) {
         </div>` : ""}
     </div>`;
 }
-// === END: ide-editors.js — PART 1 OF 3 ===
-// === START: ide-editors.js — PART 2 OF 3 ===
+function escHtmlLocal(s) { return escapeAttr(s); }
+// === END: ide-editors.js — PART 1 OF 4 ===
+// === START: ide-editors.js — PART 2 OF 4 ===
 
 // ======================================================
 // 2. Multi-Language GitHub Build + Full AIDE IDE Tree Helpers
@@ -765,6 +829,9 @@ export function renderProGithubBuild(ctx) {
   if (!state.ghLogcat) state.ghLogcat = JSON.parse(localStorage.getItem("wevlo_logcat") || "[]");
   if (!state.activeBuild) state.activeBuild = JSON.parse(localStorage.getItem("wevlo_active_build") || "null");
   if (!state.buildHistory) state.buildHistory = JSON.parse(localStorage.getItem("wevlo_build_history") || "[]");
+  if (!state.ghAiChatMsgs) state.ghAiChatMsgs = [];
+  if (state.ghAiAutopilot === undefined) state.ghAiAutopilot = true;
+  if (state.ghAutoHealBuild === undefined) state.ghAutoHealBuild = localStorage.getItem("wevlo_gh_autoheal") !== "0";
   if (state.ghAutoSyncYaml === undefined) state.ghAutoSyncYaml = false;
   if (state.ghAutoBumpVersion === undefined) state.ghAutoBumpVersion = true;
   if (state.ghLogErrorsOnly === undefined) state.ghLogErrorsOnly = false;
@@ -944,9 +1011,7 @@ export function renderProGithubBuild(ctx) {
         const repoFull = state.activeBuild.repoFull;
         const latest = (await ghFetch(`/repos/${repoFull}/actions/runs?per_page=1`)).workflow_runs?.[0];
         if (!latest) return;
-        if (state.activeBuild.prevRunId && latest.id === state.activeBuild.prevRunId) {
-          return;
-        }
+        if (state.activeBuild.prevRunId && latest.id === state.activeBuild.prevRunId) return;
         state.activeBuild.runId = latest.id;
         state.activeBuild.runNumber = latest.run_number;
         state.activeBuild.runUrl = latest.html_url;
@@ -1009,7 +1074,16 @@ export function renderProGithubBuild(ctx) {
             state.activeBuild.importantErrors = diag.importantErrors || [];
             state.activeBuild.annotations = diag.annotations || [];
             if (diag.steps?.length) state.activeBuild.steps = diag.steps;
-            showToast("Build Failed! Tap '🤖 Auto-Fix & Rebuild' to let Cursor AI fix it.", "error");
+            saveActiveBuild();
+
+            // Autonomous Cursor Self-Healing Build Loop!
+            const curAttempt = state.activeBuild.autoHealAttempt || 0;
+            if (state.ghAutoHealBuild && curAttempt < 3 && repoFull === state.selectedGhRepo) {
+              showToast(`🤖 Build Failed! Cursor AI Auto-Fixing & Rebuilding (${curAttempt + 1}/3)...`, "info");
+              setTimeout(() => window.autoFixFailedBuildAndRebuild?.(true, curAttempt + 1), 600);
+            } else {
+              showToast("Build Failed! Exact GitHub errors loaded.", "error");
+            }
           }
           saveActiveBuild();
           if (state.route === "#/github-build" && state.ghIdeOpen) render();
@@ -1055,7 +1129,7 @@ export function renderProGithubBuild(ctx) {
       if (diag.steps?.length) state.activeBuild.steps = diag.steps;
       saveActiveBuild();
       render();
-      showToast(diag.rawLogText ? "GitHub logs loaded!" : "Loaded step & annotation diagnostics!", "success");
+      showToast(diag.rawLogText ? "GitHub failed step logs loaded!" : "Loaded step & annotation diagnostics!", "success");
     } catch (e) {
       showToast("Could not fetch logs: " + e.message, "error");
     }
@@ -1102,7 +1176,6 @@ export function renderProGithubBuild(ctx) {
   window.ghReplaceOne = () => replaceInEditor(document.getElementById("ghFindInput")?.value || "", document.getElementById("ghReplaceInput")?.value || "", false, showToast);
   window.ghReplaceAll = () => replaceInEditor(document.getElementById("ghFindInput")?.value || "", document.getElementById("ghReplaceInput")?.value || "", true, showToast);
 
-  // Branch Switcher & Creator
   window.openBranchModal = async () => {
     if (!state.selectedGhRepo) return;
     state.ghBranchModalOpen = true;
@@ -1140,7 +1213,6 @@ export function renderProGithubBuild(ctx) {
     }
   };
 
-  // Commit History & Rollback
   window.openCommitHistoryModal = async () => {
     if (!state.selectedGhRepo) return;
     state.ghCommitsModalOpen = true;
@@ -1189,7 +1261,6 @@ export function renderProGithubBuild(ctx) {
     }
   };
 
-  // File Rename, Duplicate & Single File Download
   window.renameGhRepoFile = async (oldPath) => {
     state.ghItemMenu = null;
     const nextPath = (prompt("Rename / Move file to:", oldPath) || "").trim().replace(/^\/+/, "");
@@ -1373,7 +1444,6 @@ export function renderProGithubBuild(ctx) {
     }
   };
 
-  // App Icon & Splash Studio
   window.openIconStudioModal = () => {
     if (!state.iconStudioCfg) state.iconStudioCfg = { bgColor: "#ffffff", paddingPct: 8, includeSplash: true, previewUrl: "", file: null };
     state.ghIconModalOpen = true;
@@ -1475,109 +1545,182 @@ export function renderProGithubBuild(ctx) {
     showToast("Reverted changes.", "info");
   };
 
-  // Cursor Autonomous Multi-File Agent + 1-Tap Auto-Fix & Rebuild APK
-  window.openAiAssistantModal = (presetPrompt = "") => {
-    state.ghAiModalOpen = true;
-    state.ghAiPrompt = presetPrompt || "";
-    state.ghAiResponse = "";
-    state.ghAiFiles = [];
-    state.ghAiExtractedCode = "";
-    state.ghAiLoading = false;
-    render();
-  };
-
-  window.runAiStudioPrompt = async (mode = "custom", autoCommitAndBuild = false) => {
-    flushActiveCmDraft();
+  // ======================================================
+  // DOCKED CURSOR AI WORKSPACE & AUTO-HEAL ENGINE INSIDE GITHUB IDE
+  // ======================================================
+  async function gatherGhRepoAiContext() {
     const activePath = state.ghIdeActivePath || "";
     const curCode = !isImageFile(activePath) && state.ghIdeContent ? state.ghIdeContent : "";
-    const inpPrompt = document.getElementById("ghAiPromptInput")?.value.trim() || state.ghAiPrompt || "";
     const ab = state.activeBuild;
     const filesTree = (state.ghTreeFiles || []).map((f) => f.path);
     const branch = state.ghBranch || "main";
+    const contextFiles = [];
 
-    let finalPrompt = inpPrompt;
-    if (mode === "fix_build") {
-      const errSummary = ab?.errorSummary || "";
-      const compErrs = (ab?.compilerErrors || []).map((e) => `${e.file}:${e.line} — ${e.message}`).join("\n");
-      const impErrs = (ab?.importantErrors || []).join("\n");
-      const rawTail = (ab?.rawLogText || "").slice(-3500);
-      finalPrompt = `Analyze this failed GitHub Actions Android/Flutter/Python build and output COMPLETE fixed files using ===FILE: path=== ... ===END_FILE=== so the build succeeds.\nSummary: ${errSummary}\nParsed Errors:\n${compErrs}\nKey Error Lines:\n${impErrs}\nBuild Log Tail:\n${rawTail}`;
-    } else if (!finalPrompt) {
-      return showToast("Enter a prompt for Cursor AI!", "error");
+    if (activePath && curCode) {
+      contextFiles.push(`===FILE: ${activePath}===\n${curCode.slice(0, 5000)}\n===END_FILE===`);
     }
 
-    state.ghAiPrompt = inpPrompt;
-    state.ghAiLoading = true;
-    state.ghAiResponse = "";
-    state.ghAiFiles = [];
-    render();
+    const wfPaths = filesTree.filter((p) => p.startsWith(".github/workflows/"));
+    const errPaths = (ab?.compilerErrors || []).map((e) => e.file).filter((p) => p && filesTree.some((t) => t.endsWith(p)));
+    const mainSrc = filesTree.find((p) => p.endsWith("MainActivity.java") || p.endsWith("MainActivity.kt") || p === "lib/main.dart" || p === "main.py");
+    const keyPaths = Array.from(
+      new Set([
+        ...wfPaths,
+        ...errPaths.map((ep) => filesTree.find((t) => t.endsWith(ep))),
+        mainSrc,
+        "settings.gradle",
+        "build.gradle",
+        "app/build.gradle",
+        "app/build.gradle.kts",
+        "app/src/main/AndroidManifest.xml",
+        "pubspec.yaml",
+        "android/app/build.gradle"
+      ])
+    )
+      .filter((p) => p && p !== activePath && filesTree.includes(p))
+      .slice(0, 7);
 
-    try {
-      // Gather relevant repo files for full Cursor context
-      const contextFiles = [];
-      if (activePath && curCode) {
-        contextFiles.push(`===FILE: ${activePath}===\n${curCode.slice(0, 5000)}\n===END_FILE===`);
-      }
-      const errPaths = (ab?.compilerErrors || []).map((e) => e.file).filter((p) => p && filesTree.some((t) => t.endsWith(p)));
-      const keyPaths = Array.from(
-        new Set([
-          ...errPaths.map((ep) => filesTree.find((t) => t.endsWith(ep))),
-          "app/build.gradle",
-          "app/src/main/AndroidManifest.xml",
-          "pubspec.yaml",
-          "lib/main.dart",
-          ".github/workflows/wevlo-build.yml"
-        ])
-      )
-        .filter((p) => p && p !== activePath && filesTree.includes(p))
-        .slice(0, 4);
-
-      for (const p of keyPaths) {
+    for (const p of keyPaths) {
+      const k = draftKey(p);
+      if (state.ghDirtyMap[k] && state.ghDrafts[k] !== undefined) {
+        contextFiles.push(`===FILE: ${p}===\n${state.ghDrafts[k].slice(0, 3500)}\n===END_FILE===`);
+      } else {
         try {
           const res = await ghFetch(`/repos/${state.selectedGhRepo}/contents/${p}?ref=${encodeURIComponent(branch)}`);
-          contextFiles.push(`===FILE: ${p}===\n${fromBase64Utf8(res.content || "").slice(0, 3200)}\n===END_FILE===`);
+          contextFiles.push(`===FILE: ${p}===\n${fromBase64Utf8(res.content || "").slice(0, 3500)}\n===END_FILE===`);
         } catch {}
       }
+    }
 
-      const sysPrompt = getCursorSystemPrompt({
-        mode: "builder",
-        fileContext: `REPO: ${state.selectedGhRepo} (branch: ${branch})\nFILES (${filesTree.length}):\n${filesTree.slice(0, 70).join("\n")}\n\n${contextFiles.join("\n\n")}`
-      });
+    const buildErrSection =
+      ab && (ab.status === "failed" || ab.errorSummary || (ab.compilerErrors || []).length)
+        ? `\n\n[LATEST BUILD ERROR]\nSummary: ${ab.errorSummary || ""}\nParsed Errors:\n${(ab.compilerErrors || []).map((e) => `${e.file}:${e.line} — ${e.message}`).join("\n")}\nKey Lines:\n${(ab.importantErrors || []).join("\n")}\nFailed Step Log:\n${(ab.rawLogText || "").slice(-4500)}`
+        : "";
 
-      const reply = await streamStudioAIChat([{ role: "user", text: finalPrompt }], sysPrompt, (_d, full) => {
-        const el = document.getElementById("ghAiLiveStream");
-        if (el) el.innerHTML = formatAiMarkdownSafe(parseAiAgentResponse(full).summaryText || "Analyzing & writing fix...");
-      });
+    return `REPO: ${state.selectedGhRepo} (branch: ${branch})\nFILE TREE (${filesTree.length}):\n${filesTree.slice(0, 80).join("\n")}\n\n${contextFiles.join("\n\n")}${buildErrSection}`;
+  }
 
-      const parsed = parseAiAgentResponse(reply);
-      state.ghAiResponse = parsed.summaryText || reply;
-      state.ghAiFiles = parsed.files;
-      state.ghAiExtractedCode = parsed.files[0]?.content || extractCodeBlockFromAi(reply);
+  window.runGhDockedAiChat = async (forcedPrompt = null, autoBuildAfter = false, autoHealAttemptNum = 0) => {
+    if (state.ghAiLoading) return;
+    flushActiveCmDraft();
+    const inp = document.getElementById("ghDockedAiInput");
+    const promptTxt = (forcedPrompt !== null ? forcedPrompt : inp?.value || "").trim();
+    if (!promptTxt) return showToast("Cursor AI-কে কিছু লিখুন!", "error");
+    if (inp && forcedPrompt === null) {
+      inp.value = "";
+      inp.style.height = "auto";
+    }
 
-      if (autoCommitAndBuild && parsed.files.length > 0) {
-        await window.applyAllGhAiFiles(true);
-        return;
+    state.ghAiChatMsgs.push({ role: "user", text: promptTxt, time: new Date().toLocaleTimeString() });
+    const aiMsg = { role: "assistant", text: "", displayText: "", streamingFile: "", files: [], streaming: true, time: new Date().toLocaleTimeString() };
+    state.ghAiChatMsgs.push(aiMsg);
+    state.ghAiLoading = true;
+    window.__ghAiAbortCtrl = new AbortController();
+    render();
+
+    const scrollChat = () => {
+      const box = document.getElementById("ghDockedAiScroll");
+      if (box) box.scrollTop = box.scrollHeight;
+    };
+    scrollChat();
+
+    try {
+      const fileContext = await gatherGhRepoAiContext();
+      const sysPrompt = getCursorSystemPrompt({ mode: "builder", fileContext });
+      const historyPayload = state.ghAiChatMsgs.slice(0, -1).slice(-10);
+
+      let lastTick = 0;
+      const full = await streamStudioAIChat(
+        historyPayload,
+        sysPrompt,
+        (_d, curFull) => {
+          aiMsg.text = curFull;
+          const now = Date.now();
+          if (now - lastTick > 85) {
+            lastTick = now;
+            const parsed = parseAiAgentResponse(curFull);
+            aiMsg.displayText = parsed.summaryText;
+            aiMsg.streamingFile = parsed.streamingFile;
+            const idx = state.ghAiChatMsgs.length - 1;
+            const el = document.getElementById(`ghAiLiveMsg_${idx}`);
+            const st = document.getElementById(`ghAiLiveFile_${idx}`);
+            if (el) el.innerHTML = formatAiMarkdownSafe(parsed.summaryText || "Analyzing repository & writing code...");
+            if (st && parsed.streamingFile) {
+              st.classList.remove("hidden");
+              st.textContent = `⚡ Updating ${parsed.streamingFile}...`;
+            }
+            scrollChat();
+          }
+        },
+        null,
+        window.__ghAiAbortCtrl.signal
+      );
+
+      aiMsg.streaming = false;
+      aiMsg.streamingFile = "";
+      const finalParsed = parseAiAgentResponse(full);
+      aiMsg.displayText = finalParsed.summaryText || full;
+      aiMsg.files = finalParsed.files;
+
+      if ((state.ghAiAutopilot || autoBuildAfter) && finalParsed.files.length > 0) {
+        const branch = state.ghBranch || "main";
+        for (let i = 0; i < finalParsed.files.length; i++) {
+          const f = finalParsed.files[i];
+          showToast(`🤖 Cursor Pushing (${i + 1}/${finalParsed.files.length}): ${f.path}`, "info");
+          await ghPutFileSafe(state.selectedGhRepo, f.path, f.content, `Cursor AI: Update ${f.path}`, branch);
+          const k = draftKey(f.path);
+          delete state.ghDrafts[k];
+          delete state.ghDirtyMap[k];
+          if (state.ghIdeActivePath === f.path) {
+            state.ghIdeContent = f.content;
+            state.ghLastSavedContent = f.content;
+            state.ghIdeDirty = false;
+          }
+        }
+        aiMsg.autoPushed = true;
+        await window.refreshGhTree();
+        showToast(`✓ Cursor AI updated ${finalParsed.files.length} file(s) on GitHub!`, "success");
+        if (autoBuildAfter) {
+          state.ghAiLoading = false;
+          window.__ghAiAbortCtrl = null;
+          render();
+          await window.startPersistentIdeBuild(autoHealAttemptNum);
+          return;
+        }
       }
     } catch (err) {
-      state.ghAiResponse = "Error: " + err.message;
+      aiMsg.streaming = false;
+      if (err.name !== "AbortError") {
+        aiMsg.displayText = "❌ Error: " + err.message;
+        aiMsg.isError = true;
+      }
+    }
+
+    window.__ghAiAbortCtrl = null;
+    state.ghAiLoading = false;
+    render();
+    scrollChat();
+  };
+
+  window.stopGhDockedAi = () => {
+    if (window.__ghAiAbortCtrl) {
+      window.__ghAiAbortCtrl.abort();
+      window.__ghAiAbortCtrl = null;
     }
     state.ghAiLoading = false;
+    const last = state.ghAiChatMsgs[state.ghAiChatMsgs.length - 1];
+    if (last && last.role === "assistant" && last.streaming) last.streaming = false;
     render();
   };
 
-  window.applyAllGhAiFiles = async (autoBuildAfter = false) => {
-    const aiFiles = state.ghAiFiles || [];
+  window.pushGhAiMsgFiles = async (msgIdx, rebuildAfter = false) => {
+    const files = state.ghAiChatMsgs[msgIdx]?.files || [];
+    if (!files.length) return;
     const branch = state.ghBranch || "main";
-    if (!aiFiles.length) {
-      if (state.ghAiExtractedCode && state.ghIdeActivePath && !isImageFile(state.ghIdeActivePath)) {
-        window.applyAiCodeToEditor();
-      }
-      return;
-    }
     try {
-      for (let i = 0; i < aiFiles.length; i++) {
-        const f = aiFiles[i];
-        showToast(`Pushing fix (${i + 1}/${aiFiles.length}): ${f.path}`, "info");
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        showToast(`Pushing (${i + 1}/${files.length}): ${f.path}`, "info");
         await ghPutFileSafe(state.selectedGhRepo, f.path, f.content, `Cursor AI: Update ${f.path}`, branch);
         const k = draftKey(f.path);
         delete state.ghDrafts[k];
@@ -1588,38 +1731,37 @@ export function renderProGithubBuild(ctx) {
           state.ghIdeDirty = false;
         }
       }
-      state.ghAiModalOpen = false;
-      state.ghAiLoading = false;
+      state.ghAiChatMsgs[msgIdx].autoPushed = true;
       await window.refreshGhTree();
-      showToast(`✓ Applied & pushed ${aiFiles.length} file(s) to GitHub!`, "success");
-      if (autoBuildAfter) {
-        await window.startPersistentIdeBuild();
-      }
+      showToast(`✓ Pushed ${files.length} file(s)!`, "success");
+      if (rebuildAfter) await window.startPersistentIdeBuild(0);
     } catch (e) {
       showToast("Push failed: " + e.message, "error");
     }
   };
 
-  window.autoFixFailedBuildAndRebuild = async () => {
-    window.openAiAssistantModal("Fixing failed build...");
-    await window.runAiStudioPrompt("fix_build", true);
+  window.autoFixFailedBuildAndRebuild = async (isAutoTrigger = false, nextAttemptNum = 1) => {
+    if (!isAutoTrigger) {
+      state.ghMobileTab = "ai";
+      render();
+    }
+    const prompt = `The GitHub Actions APK build just FAILED. Inspect the failed step log, any deprecated Node 20 GitHub Actions (update checkout@v6, setup-java@v5, setup-gradle@v6 with cache-disabled: true, upload-artifact@v6), Gradle errors, AndroidManifest.xml, and Java/Kotlin/Dart/XML source files. Output the COMPLETE fixed files using ===FILE: path=== ... ===END_FILE=== so the build succeeds immediately.`;
+    await window.runGhDockedAiChat(prompt, true, nextAttemptNum);
   };
 
-  window.applyAiCodeToEditor = () => {
-    if (!state.ghAiExtractedCode) return showToast("No code block found in AI reply!", "error");
-    if (!state.ghIdeActivePath || isImageFile(state.ghIdeActivePath)) return showToast("Open a text code file in the Editor first!", "error");
-    state.ghIdeContent = state.ghAiExtractedCode;
-    const k = draftKey(state.ghIdeActivePath);
-    state.ghDrafts[k] = state.ghAiExtractedCode;
-    state.ghDirtyMap[k] = true;
-    state.ghIdeDirty = true;
-    state.ghAiModalOpen = false;
-    state.ghMobileTab = "editor";
+  window.openAiAssistantModal = (presetPrompt = "") => {
+    state.ghMobileTab = "ai";
     render();
-    showToast("✓ AI code applied to editor! Tap Save when ready.", "success");
+    if (presetPrompt) {
+      setTimeout(() => {
+        const inp = document.getElementById("ghDockedAiInput");
+        if (inp) inp.value = presetPrompt;
+      }, 60);
+    }
   };
+// === END: ide-editors.js — PART 2 OF 4 ===
+  // === START: ide-editors.js — PART 3 OF 4 ===
 
-  // Permissions & AdMob Modal
   window.openPermsAdmobModal = () => {
     if (!state.ghPermsSelection) state.ghPermsSelection = {};
     state.ghPermsModalOpen = true;
@@ -1737,14 +1879,14 @@ export function renderProGithubBuild(ctx) {
     const useCloudSign = !!localStorage.getItem("wevlo_cloud_signed_" + state.selectedGhRepo);
     const cfg = getRepoAppConfig(state.selectedGhRepo);
     try {
-      showToast("Repairing .github/workflows/wevlo-build.yml...", "info");
+      showToast("Updating workflow to Node 24 + Fixed Keystore...", "info");
       const wfContent = generateWorkflowYaml(branch, task, cfg.versionName || "1.0", useCloudSign, activeFw, cfg.packageName || "com.wevlo.app");
-      await ghPutFileSafe(state.selectedGhRepo, ".github/workflows/wevlo-build.yml", wfContent, `Reset ${activeFw} workflow`, branch);
+      await ghPutFileSafe(state.selectedGhRepo, ".github/workflows/wevlo-build.yml", wfContent, `Reset ${activeFw} workflow (Node 24)`, branch);
       const k = draftKey(".github/workflows/wevlo-build.yml");
       delete state.ghDrafts[k]; delete state.ghDirtyMap[k];
       if (state.ghIdeActivePath === ".github/workflows/wevlo-build.yml") { state.ghIdeContent = wfContent; state.ghLastSavedContent = wfContent; state.ghIdeDirty = false; }
       await window.refreshGhTree();
-      showToast("Workflow YAML repaired! Ready to build.", "success");
+      showToast("Workflow YAML updated! Ready to build.", "success");
     } catch (e) { showToast(e.message, "error"); }
   };
 
@@ -1768,7 +1910,7 @@ export function renderProGithubBuild(ctx) {
     return savedCount;
   };
 
-  window.startPersistentIdeBuild = async () => {
+  window.startPersistentIdeBuild = async (autoHealAttempt = 0) => {
     if (!state.githubToken) return showToast("Please connect GitHub first!", "error");
     const repoFull = state.selectedGhRepo, branch = state.ghBranch || "main", task = state.ghGradleTask || "assembleDebug";
     const activeFw = state.ghManualFw || detectFramework(state.ghTreeFiles || []);
@@ -1787,7 +1929,7 @@ export function renderProGithubBuild(ctx) {
       return showToast("Failed to save modified files: " + e.message, "error");
     }
 
-    if (state.ghAutoBumpVersion) {
+    if (state.ghAutoBumpVersion && autoHealAttempt === 0) {
       try {
         let curCode = sanitizeVersionCode(cfg.versionCode, 1);
         let curName = sanitizeVersionName(cfg.versionName, "1.0.0");
@@ -1814,9 +1956,10 @@ export function renderProGithubBuild(ctx) {
     const buildUid = "bld_" + Date.now();
     state.activeBuild = {
       buildUid, repoFull, branch, task, framework: activeFw, versionName: cfg.versionName, versionCode: cfg.versionCode,
+      autoHealAttempt,
       status: "running", progress: 15, prevRunId, runId: null, runNumber: null,
       startedAt: new Date().toLocaleTimeString(),
-      logs: [{ time: new Date().toLocaleTimeString(), msg: `Starting ${activeFw.toUpperCase()} build v${cfg.versionName} (#${cfg.versionCode}) (${task})...${savedBeforeBuild ? ` Pushed ${savedBeforeBuild} update(s).` : ""}`, isErr: false }],
+      logs: [{ time: new Date().toLocaleTimeString(), msg: `${autoHealAttempt > 0 ? `🤖 Auto-Heal Rebuild (#${autoHealAttempt}/3) ` : ""}Starting ${activeFw.toUpperCase()} build v${cfg.versionName} (#${cfg.versionCode}) (${task})...${savedBeforeBuild ? ` Pushed ${savedBeforeBuild} update(s).` : ""}`, isErr: false }],
       steps: [], compilerErrors: [], importantErrors: [], annotations: [], rawLogText: "",
       apkUrl: "", apkApiUrl: "", apkName: "", apkSize: "", artifactApiUrl: "", artifactName: "", artifactSize: "", errorSummary: ""
     };
@@ -1842,7 +1985,7 @@ export function renderProGithubBuild(ctx) {
           await ghFetch(`/repos/${repoFull}/actions/workflows/${targetWf}/dispatches`, { method: "POST", body: JSON.stringify({ ref: branch }) });
           appendBuildLog(`Triggered workflow (${targetWf})...`);
         } catch (dispErr) {
-          if (savedBeforeBuild > 0) appendBuildLog(`Push triggered GitHub Actions (${targetWf}). Polling steps...`);
+          if (savedBeforeBuild > 0 || autoHealAttempt > 0) appendBuildLog(`Push triggered GitHub Actions (${targetWf}). Polling steps...`);
           else throw new Error(`${targetWf} could not be triggered manually (${dispErr.message}). Tap Repair & Rebuild.`);
         }
       }
@@ -1856,8 +1999,6 @@ export function renderProGithubBuild(ctx) {
       render();
     }
   };
-// === END: ide-editors.js — PART 2 OF 3 ===
-  // === START: ide-editors.js — PART 3 OF 4 ===
 
   window.setupMissingFilesForLang = async (fw) => {
     if (!state.selectedGhRepo) return;
@@ -2381,7 +2522,7 @@ export function renderProGithubBuild(ctx) {
       const found = (state.githubRepos || []).find((r) => r.full_name === fullName);
       if (found?.default_branch) state.ghBranch = found.default_branch;
     }
-    if (state._loadedIdeRepo !== fullName) { state.ghOpenTabs = []; state.ghIdeActivePath = ""; state.ghManualFw = null; state.ghTreeFiles = []; }
+    if (state._loadedIdeRepo !== fullName) { state.ghOpenTabs = []; state.ghIdeActivePath = ""; state.ghManualFw = null; state.ghTreeFiles = []; state.ghAiChatMsgs = []; }
     persistGhSession();
   };
 
@@ -2389,7 +2530,7 @@ export function renderProGithubBuild(ctx) {
     if (!state.githubToken) return showToast("Please connect GitHub first!", "error");
     const repo = forcedRepo || document.getElementById("ghRepoSelect")?.value || state.selectedGhRepo;
     if (!repo) { state.ghNewProjModalOpen = true; return render(); }
-    if (state._loadedIdeRepo !== repo) { state.ghOpenTabs = []; state.ghIdeActivePath = ""; state.ghManualFw = null; state.ghTreeFiles = []; state._loadedIdeRepo = repo; }
+    if (state._loadedIdeRepo !== repo) { state.ghOpenTabs = []; state.ghIdeActivePath = ""; state.ghManualFw = null; state.ghTreeFiles = []; state.ghAiChatMsgs = []; state._loadedIdeRepo = repo; }
     window.selectGhRepo(repo, forcedBranch);
     state.ghIdeOpen = true; state.ghNavMenuOpen = false; state.ghMobileTab = "files"; state.ghIdeDirty = false;
     persistGhSession();
@@ -2500,7 +2641,6 @@ export function renderProGithubBuild(ctx) {
             <button onclick="state.ghImportModalOpen=false; state.ghPendingImport=null; render()" class="p-2 rounded-full hover:bg-violet-500/10"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
           <p class="text-[11px] text-muted">মোট <b>${pending.entries.length}</b>টি ফাইল পাওয়া গেছে। কোথায় এবং কীভাবে আপলোড করবেন তা বেছে নিন:</p>
-
           <div class="space-y-2.5">
             <label class="font-bold text-muted">১. কোন Repository-তে আপলোড করবেন?</label>
             <div class="grid grid-cols-2 gap-2">
@@ -2519,7 +2659,6 @@ export function renderProGithubBuild(ctx) {
                   </div>`
             }
           </div>
-
           ${ic.targetMode === "existing" ? `
           <div class="space-y-2">
             <label class="font-bold text-muted">২. GitHub-এ থাকা আগের ফাইলগুলো কি রাখবেন?</label>
@@ -2532,12 +2671,11 @@ export function renderProGithubBuild(ctx) {
               <p class="text-[11px] text-muted mt-1">আগের সব ফাইল থাকবে, শুধু নতুন ZIP-এর ফাইলগুলো যুক্ত বা আপডেট হবে।</p>
             </button>
           </div>` : ""}
-
           <div class="space-y-2.5 pt-2 border-t border-soft">
             ${ic.targetMode === "existing" && ic.fileStrategy === "clean" ? `
             <label class="flex items-start gap-2.5 cursor-pointer">
               <input type="checkbox" ${ic.preserveKeys ? "checked" : ""} onchange="state.ghImportCfg.preserveKeys=this.checked" class="mt-0.5 accent-emerald-600 w-4 h-4 shrink-0" />
-              <span><b>Keystore ও Workflow সংরক্ষণ করুন</b> — আগের অ্যাপ ডিলিট না করে আপডেটের জন্য <code>keystore/</code> ও <code>.github/</code> সুরক্ষিত থাকবে।</span>
+              <span><b>Keystore ও Workflow সংরক্ষণ করুন</b> — <code>keystore/</code> ও <code>.github/</code> সুরক্ষিত থাকবে।</span>
             </label>` : ""}
             <label class="flex items-start gap-2.5 cursor-pointer">
               <input type="checkbox" ${ic.bumpVersion ? "checked" : ""} onchange="state.ghImportCfg.bumpVersion=this.checked" class="mt-0.5 accent-violet-600 w-4 h-4 shrink-0" />
@@ -2549,7 +2687,6 @@ export function renderProGithubBuild(ctx) {
               <span>বাইরের ফোল্ডার (<code>${escapeAttr(pending.wrapperPrefix)}</code>) বাদ দিয়ে মূল ফাইল পুশ করুন।</span>
             </label>` : ""}
           </div>
-
           <div class="grid grid-cols-2 sm:flex gap-2.5 sm:justify-end pt-2">
             <button onclick="state.ghImportModalOpen=false; state.ghPendingImport=null; render()" class="py-3 px-4 rounded-2xl border border-soft font-bold">Cancel</button>
             <button onclick="confirmSmartImportDeploy()" class="btn-purple py-3 px-5 rounded-2xl font-bold">🚀 Deploy</button>
@@ -2595,7 +2732,7 @@ export function renderProGithubBuild(ctx) {
         : [["assembleDebug", "APK • Debug (installable)"], ["assembleRelease", "APK • Release"], ["bundleRelease", "AAB • Release (Play Store)"], ["assembleRelease + bundleRelease", "APK + AAB • Release"]];
     const curTaskDesc = (gradleTasks.find(([t]) => t === state.ghGradleTask) || gradleTasks[0])[1];
 
-    const anyModalOpen = state.ghWizardOpen || state.ghLibModalOpen || state.ghImportModalOpen || state.ghIconModalOpen || state.ghAiModalOpen || state.ghPermsModalOpen || state.ghCommitsModalOpen || state.ghBranchModalOpen;
+    const anyModalOpen = state.ghWizardOpen || state.ghLibModalOpen || state.ghImportModalOpen || state.ghIconModalOpen || state.ghPermsModalOpen || state.ghCommitsModalOpen || state.ghBranchModalOpen;
     if (tab === "editor" && !activeIsImg && state.ghEditorView !== "visual" && !state.ghIdeFileLoading && !anyModalOpen) {
       const errLines = issues.filter((i) => i.file === activePath && i.line).map((i) => i.line);
       requestAnimationFrame(() => {
@@ -2643,19 +2780,18 @@ export function renderProGithubBuild(ctx) {
             <button onclick="exitGhIdeView()" title="Back to Repo List" class="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
             <button onclick="state.ghNavMenuOpen=!state.ghNavMenuOpen; render()" class="px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-purple-200 shrink-0 active:scale-95">⇄ Menu</button>
             <div class="min-w-0 pl-1">
-              <p class="font-extrabold text-sm truncate max-w-[80px] sm:max-w-[160px]">${escapeAttr(repoName)}</p>
+              <p class="font-extrabold text-sm truncate max-w-[85px] sm:max-w-[160px]">${escapeAttr(repoName)}</p>
               <button onclick="openBranchModal()" class="text-[10px] text-purple-300 font-bold truncate hover:underline">${fwInfo.badge} • ⎇ ${escapeAttr(state.ghBranch || "main")} ▾</button>
             </div>
           </div>
           <div class="flex items-center gap-1 shrink-0">
             <button onclick="state.ghInlineOpen=!state.ghInlineOpen; if(state.ghInlineOpen && state.ghMobileTab!=='editor') switchGhIdeTab('editor'); else render()" title="Cursor Inline Edit" class="px-2 py-1.5 rounded-xl text-[10px] font-extrabold shrink-0 ${state.ghInlineOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-sky-300"}">⌘K</button>
-            <button onclick="openAiAssistantModal()" title="Cursor Multi-File Agent" class="ai-pill px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0">✨ Agent</button>
-            ${activeFw === "java" || activeFw === "kotlin" ? `<button onclick="openLibraryManager()" class="hidden sm:inline-block px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-emerald-300 active:scale-95">Libs</button><button onclick="state.ghWizardOpen=true; render()" class="hidden sm:inline-block px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-purple-300 active:scale-95">+Act</button>` : ""}
+            <button onclick="switchGhIdeTab('ai')" title="Docked Cursor AI Tab" class="ai-pill px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0">✨ AI</button>
             <button onclick="saveGhToolbarBtn()" title="Push Changes to GitHub" class="relative p-2.5 rounded-xl bg-[#27234a]/70 hover:bg-white/10 active:scale-95">
               <i data-lucide="save" class="w-4 h-4 text-slate-200"></i>
               <span id="saveDirtyDot" class="${dirtyCount > 0 || state.ghIdeDirty ? "" : "hidden"} absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-extrabold flex items-center justify-center">${dirtyCount > 1 ? dirtyCount : ""}</span>
             </button>
-            <button onclick="startPersistentIdeBuild()" class="btn-purple p-2.5 rounded-xl active:scale-95"><i data-lucide="play" class="w-4 h-4 fill-current"></i></button>
+            <button onclick="startPersistentIdeBuild(0)" class="btn-purple p-2.5 rounded-xl active:scale-95"><i data-lucide="play" class="w-4 h-4 fill-current"></i></button>
           </div>
 
           ${state.ghNavMenuOpen ? `<div class="absolute left-3 top-14 z-50 w-64 bg-[#1e1a3a] border border-[#3a3469] rounded-2xl shadow-2xl p-2 space-y-1 text-xs font-bold animate-slide-up max-h-[75vh] overflow-y-auto">
@@ -2676,7 +2812,7 @@ export function renderProGithubBuild(ctx) {
           </div>` : ""}
         </div>
 
-        ${ab && ab.status === "running" ? `<button onclick="switchGhIdeTab('output'); state.ghOutputSubTab='output'; render()" class="bg-purple-900/55 border-b border-purple-500/40 px-3.5 py-2 flex items-center justify-between text-xs shrink-0"><span class="flex items-center gap-2 font-bold text-purple-200"><span class="spinner"></span> <span id="buildStatusBannerText">Building ${(ab.framework || "").toUpperCase()} (${ab.progress}%)...</span></span><span class="text-purple-300 underline font-bold">Output →</span></button>` : ""}
+        ${state.ghAiLoading && ab?.status === "failed" ? `<div class="bg-rose-900/50 border-b border-rose-500/40 px-3.5 py-2 flex items-center gap-2 text-xs font-bold text-rose-200 shrink-0"><span class="spinner"></span> 🤖 Cursor AI is Auto-Fixing the build error &amp; will rebuild automatically...</div>` : ab && ab.status === "running" ? `<button onclick="switchGhIdeTab('output'); state.ghOutputSubTab='output'; render()" class="bg-purple-900/55 border-b border-purple-500/40 px-3.5 py-2 flex items-center justify-between text-xs shrink-0"><span class="flex items-center gap-2 font-bold text-purple-200"><span class="spinner"></span> <span id="buildStatusBannerText">${ab.autoHealAttempt ? `🤖 Auto-Heal #${ab.autoHealAttempt} • ` : ""}Building ${(ab.framework || "").toUpperCase()} (${ab.progress}%)...</span></span><span class="text-purple-300 underline font-bold">Output →</span></button>` : ""}
 
         <div class="flex-1 min-h-0 overflow-hidden flex flex-col">
           <!-- TAB 1: PROJECT FILES EXPLORER -->
@@ -2762,7 +2898,61 @@ export function renderProGithubBuild(ctx) {
               : `<div id="ghCmHost" class="flex-1 min-h-0 overflow-hidden bg-[#282a36]"></div><div class="bg-[#1b1836] px-2 py-2 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar border-t border-[#2b264e] shrink-0"><div class="flex gap-1.5"><button onclick="cmToolbarAct('undo')" class="px-3 h-10 rounded-xl bg-[#27234a] text-amber-300 text-sm font-bold shrink-0">↶</button><button onclick="cmToolbarAct('redo')" class="px-3 h-10 rounded-xl bg-[#27234a] text-amber-300 text-sm font-bold shrink-0">↷</button>${[["Tab", "TAB"], ["{ }", "{}"], ["( )", "()"], ["[ ]", "[]"], ['" "', '""'], ["< >", "<>"], [";", ";"]].map(([lbl, val]) => `<button onclick='insertGhSymbol(${JSON.stringify(val)})' class="px-3.5 h-10 rounded-xl bg-[#27234a] text-white font-mono text-xs font-bold shrink-0">${lbl}</button>`).join("")}</div><span id="ghCursorInfo" class="text-[10px] text-slate-400 px-2 shrink-0">Ln 1, Col 1</span></div>`}
           </div>` : ""}
 
-          <!-- TAB 3: MOBILE BUILD & KEYSTORE HUB -->
+          <!-- TAB 3 (NEW!): DOCKED CURSOR AI WORKSPACE RIGHT INSIDE GITHUB IDE -->
+          ${tab === "ai" ? `<div class="flex-1 flex flex-col min-h-0 bg-[#0e0c1a]">
+            <div class="bg-[#191632] px-3 py-2.5 border-b border-[#2b264e] flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-extrabold text-purple-200">⚡ Cursor IDE Agent</span>
+                <span class="px-2 py-0.5 rounded-full bg-[#27234a] text-sky-300 font-mono truncate max-w-[130px]">📄 ${escapeAttr(activePath ? activePath.split("/").pop() : "Repo")}</span>
+                <span class="px-2 py-0.5 rounded-full bg-[#27234a] text-slate-300">${files.length} files</span>
+                ${ab?.status === "failed" ? `<span class="px-2 py-0.5 rounded-full bg-rose-600/30 text-rose-300 font-bold">🔴 Error Attached</span>` : ""}
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="state.ghAiAutopilot=!state.ghAiAutopilot; render()" class="px-2.5 py-1 rounded-xl font-bold border ${state.ghAiAutopilot ? "bg-emerald-600/25 border-emerald-500/40 text-emerald-300" : "bg-[#27234a] border-[#3a3469] text-slate-300"}">${state.ghAiAutopilot ? "🤖 Auto-Push: ON" : "Manual"}</button>
+                <button onclick="state.ghAiChatMsgs=[]; render()" class="px-2.5 py-1 rounded-xl bg-[#27234a] text-slate-300 font-bold">Clear</button>
+              </div>
+            </div>
+
+            <div id="ghDockedAiScroll" class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+              ${state.ghAiChatMsgs.length === 0 ? `
+                <div class="max-w-xl mx-auto p-4 rounded-3xl bg-[#191632] border border-[#2d2854] space-y-3">
+                  <p class="font-extrabold text-sm text-purple-200">🤖 আমি আপনার পুরো রিপোজিটরি (${escapeAttr(repoName)}) দেখতে পাচ্ছি!</p>
+                  <p class="text-[11px] text-slate-300 leading-relaxed">আপনি যা বদলাতে বা যোগ করতে চান লিখুন — Cursor AI নিজেই কোড এডিট করে সরাসরি GitHub-এ পুশ করে দেবে।</p>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${ab?.status === "failed" ? `<button onclick="autoFixFailedBuildAndRebuild(false, 1)" class="ai-pill px-3.5 py-2 rounded-xl font-bold">🛠 Fix Build Error &amp; Rebuild</button>` : ""}
+                    <button onclick="runGhDockedAiChat('Update workflow YAML to Node 24 actions (checkout@v6, setup-java@v5, setup-gradle@v6 with cache-disabled: true, upload-artifact@v6) and check Gradle config for errors.', true, 0)" class="px-3 py-2 rounded-xl bg-[#27234a] text-emerald-300 font-bold">⚡ Fix Node 24 Workflow &amp; Build</button>
+                    <button onclick="runGhDockedAiChat('Improve the main UI screen to look modern Material 3 with clean colors and interactive cards.', false, 0)" class="px-3 py-2 rounded-xl bg-[#27234a] text-purple-200 font-bold">🎨 Redesign App UI</button>
+                  </div>
+                </div>` : state.ghAiChatMsgs.map((m, idx) => `
+                <div class="max-w-3xl mx-auto flex flex-col ${m.role === "user" ? "items-end" : "items-start"} gap-1.5">
+                  <div class="max-w-[92%] rounded-3xl px-4 py-2.5 leading-relaxed ${m.role === "user" ? "btn-purple text-white rounded-br-md" : m.isError ? "bg-rose-500/15 border border-rose-500/40 text-rose-200" : "bg-[#191632] border border-[#2d2854] text-slate-100 rounded-bl-md"}">
+                    <div id="ghAiLiveMsg_${idx}" class="whitespace-pre-wrap break-words">${m.role === "user" ? escapeAttr(m.text) : formatAiMarkdownSafe(m.displayText || "Thinking...")}</div>
+                    ${m.streaming ? `<div id="ghAiLiveFile_${idx}" class="${m.streamingFile ? "" : "hidden"} mt-2 px-2.5 py-1 rounded-xl bg-violet-600/25 text-purple-200 font-mono text-[10px] font-bold animate-pulse">${m.streamingFile ? `⚡ Updating ${escapeAttr(m.streamingFile)}...` : ""}</div>` : ""}
+                    ${m.autoPushed ? `<div class="mt-1.5 text-[10px] text-emerald-300 font-bold">✓ Automatically pushed to GitHub!</div>` : ""}
+                  </div>
+                  ${(m.files || []).length && !m.streaming ? `
+                    <div class="w-full max-w-[95%] bg-[#17142e] border border-violet-500/40 rounded-2xl p-3 space-y-2">
+                      <div class="flex items-center justify-between">
+                        <b class="text-purple-200">Changed Files (${m.files.length})</b>
+                        <div class="flex gap-1.5">
+                          <button onclick="pushGhAiMsgFiles(${idx}, false)" class="px-3 py-1 rounded-xl bg-[#27234a] text-purple-200 font-bold text-[11px]">⚡ Push</button>
+                          <button onclick="pushGhAiMsgFiles(${idx}, true)" class="btn-purple px-3 py-1 rounded-xl font-bold text-[11px]">🚀 Push &amp; Build APK</button>
+                        </div>
+                      </div>
+                      ${m.files.map((f) => `<div class="px-3 py-1.5 rounded-xl bg-[#100e20] flex items-center justify-between gap-2 font-mono text-[10.5px]"><button data-path="${escapeAttr(f.path)}" onclick="openGhIdeFile(this.dataset.path)" class="text-sky-300 truncate text-left hover:underline">${escapeAttr(f.path)}</button><span class="text-emerald-300 shrink-0">+${f.lines}</span></div>`).join("")}
+                    </div>` : ""}
+                </div>`).join("")}
+            </div>
+
+            <div class="bg-[#17142e] border-t border-[#2b264e] p-2.5 flex items-end gap-2 shrink-0">
+              <textarea id="ghDockedAiInput" rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); runGhDockedAiChat();}" oninput="this.style.height='auto'; this.style.height=Math.min(this.scrollHeight, 100)+'px';" placeholder="Cursor AI-কে বলুন কোডে কী বদলাতে হবে বা কী বানাতে হবে..." class="flex-1 bg-[#100e20] border border-[#342f61] rounded-2xl px-3.5 py-2.5 text-xs text-white resize-none"></textarea>
+              ${state.ghAiLoading
+                ? `<button onclick="stopGhDockedAi()" class="bg-rose-600 text-white p-3 rounded-2xl shrink-0"><i data-lucide="square" class="w-4 h-4 fill-current"></i></button>`
+                : `<button onclick="runGhDockedAiChat(null, false, 0)" class="ai-pill px-4 py-2.5 rounded-2xl font-bold text-xs shrink-0">✨ Send</button>`}
+            </div>
+          </div>` : ""}
+
+          <!-- TAB 4: MOBILE BUILD & KEYSTORE HUB -->
           ${tab === "build" ? `<div class="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4">
             <div class="bg-[#191632] border border-[#2c2754] rounded-3xl p-4 space-y-3.5 text-xs">
               <div class="flex items-center justify-between gap-2">
@@ -2812,11 +3002,15 @@ export function renderProGithubBuild(ctx) {
             <div class="bg-[#191632] border border-[#2c2754] rounded-3xl p-4 space-y-3 text-xs">
               <div><label class="font-bold text-slate-300">Project Language / Framework</label><select onchange="state.ghManualFw=this.value; render()" class="studio-input w-full mt-1.5 bg-[#121024] border border-[#342f61] rounded-2xl px-4 py-3 text-sm font-bold">${APP_FRAMEWORKS.map((fw) => `<option value="${fw.id}" ${activeFw === fw.id ? "selected" : ""}>${fw.badge} — ${fw.desc}</option>`).join("")}</select></div>
               ${issues.length ? `<button onclick="setupMissingFilesForLang('${activeFw}')" class="w-full py-3 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-200 font-bold">⚡ Auto-Setup Missing ${fwInfo.name} Files (${issues.length})</button>` : ""}
-              <div class="grid grid-cols-3 gap-2"><button onclick="startPersistentIdeBuild()" class="btn-purple py-3 rounded-2xl font-bold">▶ Run</button><button onclick="startPersistentIdeBuild()" class="bg-[#231f42] border border-[#322d5c] py-3 rounded-2xl font-bold">🔨 Build</button><button onclick="state.activeBuild=null; localStorage.removeItem('wevlo_active_build'); render()" class="bg-[#231f42] border border-[#322d5c] py-3 rounded-2xl font-bold">🗑 Clean</button></div>
+              <div class="grid grid-cols-3 gap-2"><button onclick="startPersistentIdeBuild(0)" class="btn-purple py-3 rounded-2xl font-bold">▶ Run</button><button onclick="startPersistentIdeBuild(0)" class="bg-[#231f42] border border-[#322d5c] py-3 rounded-2xl font-bold">🔨 Build</button><button onclick="state.activeBuild=null; localStorage.removeItem('wevlo_active_build'); render()" class="bg-[#231f42] border border-[#322d5c] py-3 rounded-2xl font-bold">🗑 Clean</button></div>
               <div><label class="font-bold text-slate-300">Build Task</label><button onclick="state.ghTaskPickerOpen=true; render()" class="studio-input w-full mt-1.5 bg-[#121024] border border-[#342f61] rounded-2xl px-4 py-3 text-sm font-semibold flex items-center justify-between"><span>🔨 ${escapeAttr(state.ghGradleTask)}</span><i data-lucide="chevron-down" class="w-4 h-4"></i></button><p class="text-[11px] text-slate-400 mt-1.5">${curTaskDesc}</p></div>
             </div>
 
             <div class="bg-[#191632] border border-[#2c2754] rounded-3xl px-4 divide-y divide-[#2b264e] text-xs">
+              <label class="flex items-center justify-between py-3.5 cursor-pointer gap-3">
+                <div><b class="text-purple-200">🤖 Cursor Auto-Heal Failed Builds</b><p class="text-[10px] text-slate-400">Any error? AI fixes code &amp; rebuilds automatically (up to 3x)</p></div>
+                <input type="checkbox" ${state.ghAutoHealBuild ? "checked" : ""} onchange="state.ghAutoHealBuild=this.checked; localStorage.setItem('wevlo_gh_autoheal', this.checked?'1':'0')" class="accent-violet-500 w-5 h-5 shrink-0" />
+              </label>
               <label class="flex items-center justify-between py-3.5 cursor-pointer gap-3">
                 <div><b>Auto-increment Version Code (+1)</b><p class="text-[10px] text-slate-400">Next APK installs over old app seamlessly</p></div>
                 <input type="checkbox" ${state.ghAutoBumpVersion ? "checked" : ""} onchange="state.ghAutoBumpVersion=this.checked" class="accent-emerald-500 w-5 h-5 shrink-0" />
@@ -2827,12 +3021,12 @@ export function renderProGithubBuild(ctx) {
               </label>
             </div>
 
-            <button onclick="resetRepairWorkflowYaml()" class="w-full py-3 rounded-2xl bg-[#231f42] border border-[#322d5c] text-purple-200 text-xs font-bold">🔧 Update / Repair wevlo-build.yml (Full Logs + Fixed Keystore)</button>
-            <button onclick="startPersistentIdeBuild()" class="w-full btn-purple py-4 rounded-2xl text-sm font-extrabold">🚀 Start ${fwInfo.badge} Build ${dirtyCount ? `(Push ${dirtyCount} Edited File${dirtyCount > 1 ? "s" : ""})` : ""}</button>
+            <button onclick="resetRepairWorkflowYaml()" class="w-full py-3 rounded-2xl bg-[#231f42] border border-[#322d5c] text-purple-200 text-xs font-bold">🔧 Update Workflow to Node 24 + Fixed Keystore</button>
+            <button onclick="startPersistentIdeBuild(0)" class="w-full btn-purple py-4 rounded-2xl text-sm font-extrabold">🚀 Start ${fwInfo.badge} Build ${dirtyCount ? `(Push ${dirtyCount} Edited File${dirtyCount > 1 ? "s" : ""})` : ""}</button>
             <button onclick="enableCloudReleaseSigning()" class="w-full py-3.5 rounded-2xl border border-purple-500/40 bg-purple-900/20 text-purple-200 text-xs font-bold">${localStorage.getItem("wevlo_cloud_signed_" + state.selectedGhRepo) ? "✓ Cloud Keystore Signing Active" : "🔐 Setup Play Store Cloud Signing"}</button>
           </div>` : ""}
 
-          <!-- TAB 4: OUTPUT / EXACT GITHUB CONSOLE / TERMINAL / LOGCAT / PROBLEMS -->
+          <!-- TAB 5: OUTPUT / EXACT FAILED STEP LOG / TERMINAL / LOGCAT / PROBLEMS -->
           ${tab === "output" ? `<div class="flex-1 flex flex-col min-h-0">
             <div class="bg-[#191632] px-3 flex items-center gap-3 overflow-x-auto no-scrollbar border-b border-[#2b264e] text-xs font-bold shrink-0">
               <button onclick="state.ghOutputSubTab='terminal'; render()" class="py-3 shrink-0 ${state.ghOutputSubTab === "terminal" ? "text-white border-b-2 border-purple-500" : "text-slate-400"}">&gt;_ Terminal</button>
@@ -2852,7 +3046,7 @@ export function renderProGithubBuild(ctx) {
                 </div>
               </div>
               <div class="w-full h-2.5 bg-[#121024] rounded-full overflow-hidden"><div class="h-full bg-purple-600 transition-all" style="width:${ab.progress}%"></div></div>
-              ${ab.errorSummary || ab.status === "failed" ? `<div class="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold flex flex-col gap-2.5"><span>${escapeAttr(ab.errorSummary || "Build failed — see logs below.")}</span><div class="flex flex-wrap gap-2"><button onclick="autoFixFailedBuildAndRebuild()" class="ai-pill py-2.5 px-4 rounded-xl text-xs font-extrabold">🤖 Cursor Auto-Fix &amp; Rebuild APK</button><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build', false)" class="px-3.5 py-2.5 rounded-xl bg-[#27234a] text-purple-200 text-xs font-bold">🔍 Explain &amp; Review Fix</button></div></div>` : ""}
+              ${ab.errorSummary || ab.status === "failed" ? `<div class="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold flex flex-col gap-2.5"><span>${escapeAttr(ab.errorSummary || "Build failed — see exact failed step log below.")}</span><div class="flex flex-wrap gap-2"><button onclick="autoFixFailedBuildAndRebuild(false, 1)" class="ai-pill py-2.5 px-4 rounded-xl text-xs font-extrabold">🤖 Cursor Auto-Fix &amp; Rebuild APK</button><button onclick="switchGhIdeTab('ai')" class="px-3.5 py-2.5 rounded-xl bg-[#27234a] text-purple-200 text-xs font-bold">💬 Discuss in AI Tab</button></div></div>` : ""}
               ${ab.apkUrl ? `<div class="flex gap-2"><button data-api="${escapeAttr(ab.apkApiUrl)}" data-name="${escapeAttr(ab.apkName)}" data-url="${escapeAttr(ab.apkUrl)}" onclick="downloadBuiltApkAsset(this.dataset.api, this.dataset.name, this.dataset.url)" class="flex-1 btn-purple py-3.5 rounded-2xl font-extrabold text-sm">⬇ Download ${escapeAttr(ab.apkName)} (${escapeAttr(ab.apkSize)})</button><button onclick="shareIdeApkQr()" class="px-4 py-3.5 rounded-2xl bg-[#27234a] text-purple-200 font-bold shrink-0">QR</button></div>` : ""}
               ${ab.artifactApiUrl ? `<button data-api="${escapeAttr(ab.artifactApiUrl)}" data-name="${escapeAttr(ab.artifactName)}" data-url="${escapeAttr(ab.runUrl || "")}" onclick="downloadArtifactApk(this.dataset.api, this.dataset.name, this.dataset.url)" class="w-full py-3 rounded-2xl font-bold bg-emerald-600 text-white">⬇ Download APK from Artifact (${escapeAttr(ab.artifactName)} • ${escapeAttr(ab.artifactSize)})</button>` : ""}
               ${ab.status === "success" && !ab.apkUrl && !ab.artifactApiUrl ? `<div class="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 space-y-2"><p class="font-bold">Build succeeded, but no APK Release or Artifact was found.</p><div class="flex flex-wrap gap-2"><button onclick="refreshBuildOutputs()" class="px-3.5 py-2 rounded-xl bg-[#27234a] font-bold text-sky-300">🔄 Refresh</button><button onclick="repairWorkflowAndRebuild()" class="btn-purple px-3.5 py-2 rounded-xl font-bold">🔧 Update wevlo-build.yml &amp; Rebuild</button></div></div>` : ""}
@@ -2862,7 +3056,7 @@ export function renderProGithubBuild(ctx) {
               ${ab.rawLogText ? `
               <div class="pt-2 border-t border-[#2b264e] space-y-2">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-extrabold text-sky-300">📜 GitHub Actions Console Log</span>
+                  <span class="font-extrabold text-sky-300">📜 Failed Step Console Log</span>
                   <button onclick="state.ghLogErrorsOnly=!state.ghLogErrorsOnly; render()" class="px-2.5 py-1 rounded-lg text-[10px] font-bold ${state.ghLogErrorsOnly ? "bg-rose-600 text-white" : "bg-[#27234a] text-slate-200"}">${state.ghLogErrorsOnly ? "Showing Errors Only" : "Filter Errors Only"}</button>
                 </div>
                 <pre class="bg-[#0a0914] border border-[#2c2754] rounded-2xl p-3 font-mono text-[10.5px] leading-relaxed text-slate-200 max-h-72 overflow-auto whitespace-pre-wrap break-words">${escapeAttr(displayedLogText)}</pre>
@@ -2872,13 +3066,13 @@ export function renderProGithubBuild(ctx) {
               ${ab.runUrl ? `<a href="${escapeAttr(ab.runUrl)}" target="_blank" class="inline-block text-purple-400 underline font-bold">Open on GitHub.com ↗</a>` : ""}
             </div>`}</div>` : ""}
             ${state.ghOutputSubTab === "logcat" ? `<div class="flex-1 flex flex-col min-h-0 p-3 space-y-2 text-xs"><div class="flex justify-between items-center"><span class="font-bold text-slate-400">Live Logcat</span><div class="flex gap-2"><button onclick="exportLogcatTxt()" class="px-3 py-1.5 rounded-xl bg-[#231f42] font-bold">Export .txt</button><button onclick="state.ghLogcat=[]; localStorage.removeItem('wevlo_logcat'); render()" class="px-3 py-1.5 rounded-xl bg-[#231f42] text-rose-400 font-bold">Clear</button></div></div><div class="flex-1 overflow-y-auto bg-[#0d0c18] border border-[#252142] rounded-2xl p-3 font-mono text-[11px] space-y-1">${state.ghLogcat.length === 0 ? `<p class="text-slate-500">No events yet.</p>` : state.ghLogcat.map((l) => `<div class="${l.level === "E" ? "text-rose-400" : l.level === "W" ? "text-amber-300" : "text-emerald-300"}">[${escapeAttr(l.time)}] ${escapeAttr(l.level)}/${escapeAttr(l.tag)}: ${escapeAttr(l.msg)}</div>`).join("")}</div></div>` : ""}
-            ${state.ghOutputSubTab === "problems" ? `<div class="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">${issues.length === 0 ? `<p class="text-emerald-400 font-bold">✓ No problems found for ${fwInfo.name}.</p>` : `<div class="flex flex-wrap justify-end gap-2"><button onclick="autoFixFailedBuildAndRebuild()" class="ai-pill px-4 py-2 rounded-xl font-bold">🤖 Auto-Fix &amp; Rebuild</button><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build', false)" class="px-3.5 py-2 rounded-xl bg-[#27234a] text-purple-200 font-bold">✨ Review Fix</button></div>` + issues.map((p, idx) => `<div class="p-3.5 rounded-2xl border ${p.severity === "error" ? "bg-rose-500/10 border-rose-500/40" : "bg-amber-500/10 border-amber-500/40"} space-y-2"><div class="flex justify-between items-center"><b class="text-rose-300">${escapeAttr(p.file)}:${p.line || 1}</b><span class="uppercase text-[10px] font-extrabold">${escapeAttr(p.severity)}</span></div><p class="text-slate-200">${escapeAttr(p.message)}</p><div class="flex gap-2">${p.fixPath ? `<button onclick="autoFixProblem(${idx})" class="btn-purple px-4 py-2 rounded-xl text-[11px] font-bold">⚡ Auto-Fix</button>` : `<button data-file="${escapeAttr(p.file)}" data-line="${p.line || 1}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="bg-[#27234a] px-4 py-2 rounded-xl text-[11px] font-bold text-purple-200">Go to Line →</button>`}</div></div>`).join("")}</div>` : ""}
+            ${state.ghOutputSubTab === "problems" ? `<div class="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">${issues.length === 0 ? `<p class="text-emerald-400 font-bold">✓ No problems found for ${fwInfo.name}.</p>` : `<div class="flex flex-wrap justify-end gap-2"><button onclick="autoFixFailedBuildAndRebuild(false, 1)" class="ai-pill px-4 py-2 rounded-xl font-bold">🤖 Auto-Fix &amp; Rebuild</button><button onclick="switchGhIdeTab('ai')" class="px-3.5 py-2 rounded-xl bg-[#27234a] text-purple-200 font-bold">✨ Open AI Tab</button></div>` + issues.map((p, idx) => `<div class="p-3.5 rounded-2xl border ${p.severity === "error" ? "bg-rose-500/10 border-rose-500/40" : "bg-amber-500/10 border-amber-500/40"} space-y-2"><div class="flex justify-between items-center"><b class="text-rose-300">${escapeAttr(p.file)}:${p.line || 1}</b><span class="uppercase text-[10px] font-extrabold">${escapeAttr(p.severity)}</span></div><p class="text-slate-200">${escapeAttr(p.message)}</p><div class="flex gap-2">${p.fixPath ? `<button onclick="autoFixProblem(${idx})" class="btn-purple px-4 py-2 rounded-xl text-[11px] font-bold">⚡ Auto-Fix</button>` : `<button data-file="${escapeAttr(p.file)}" data-line="${p.line || 1}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="bg-[#27234a] px-4 py-2 rounded-xl text-[11px] font-bold text-purple-200">Go to Line →</button>`}</div></div>`).join("")}</div>` : ""}
           </div>` : ""}
         </div>
 
-        <!-- Bottom IDE Navigation Bar -->
-        <div class="bg-[#17142e] border-t border-[#2b264e] px-2 py-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-1 text-[11px] font-bold shrink-0">
-          ${[["files", "folder", "Files"], ["editor", "code-2", "Editor"], ["build", "rocket", "Build"], ["output", "terminal", "Output"]].map(([id, ic, lbl]) => `<button onclick="switchGhIdeTab('${id}')" class="relative py-2 rounded-2xl flex flex-col items-center gap-0.5 transition ${tab === id ? "text-purple-300 bg-purple-600/20" : "text-slate-400"}"><i data-lucide="${ic}" class="w-4 h-4"></i>${id === "editor" ? `<span id="editorTabDot" class="${dirtyCount > 0 || state.ghIdeDirty ? "" : "hidden"} absolute top-1.5 right-[32%] w-2 h-2 rounded-full bg-amber-400"></span>` : ""}<span>${lbl}</span></button>`).join("")}
+        <!-- 5-Tab Bottom IDE Bar (Files, Editor, ✨ AI, Build, Output) -->
+        <div class="bg-[#17142e] border-t border-[#2b264e] px-1.5 py-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 text-[10.5px] font-bold shrink-0">
+          ${[["files", "folder", "Files"], ["editor", "code-2", "Editor"], ["ai", "sparkles", "AI"], ["build", "rocket", "Build"], ["output", "terminal", "Output"]].map(([id, ic, lbl]) => `<button onclick="switchGhIdeTab('${id}')" class="relative py-2 rounded-2xl flex flex-col items-center gap-0.5 transition ${tab === id ? (id === "ai" ? "ai-pill text-white" : "text-purple-300 bg-purple-600/20") : "text-slate-400"}"><i data-lucide="${ic}" class="w-4 h-4"></i>${id === "editor" ? `<span id="editorTabDot" class="${dirtyCount > 0 || state.ghIdeDirty ? "" : "hidden"} absolute top-1.5 right-[28%] w-2 h-2 rounded-full bg-amber-400"></span>` : ""}<span>${lbl}</span></button>`).join("")}
         </div>
 
         ${renderSmartImportModalHtml()}
@@ -2888,8 +3082,6 @@ export function renderProGithubBuild(ctx) {
         ${state.ghCommitsModalOpen ? `<div onclick="if(event.target===this){state.ghCommitsModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[85vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">⏱ Commit History &amp; Rollback</h3><button onclick="state.ghCommitsModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>${state.ghCommitsLoading ? `<div class="py-8 text-center"><span class="spinner"></span></div>` : state.ghCommitDetail ? `<div class="space-y-2.5"><button onclick="state.ghCommitDetail=null; render()" class="px-3 py-1.5 rounded-xl bg-[#27234a] font-bold">← All Commits</button><p class="font-bold text-purple-200">${escapeAttr(state.ghCommitDetail.commit?.message || "")}</p><div class="space-y-1.5">${(state.ghCommitDetail.files || []).map((f) => `<div class="p-3 rounded-2xl bg-[#121024] border border-[#2c2754] flex items-center justify-between gap-2"><span class="font-mono truncate">${escapeAttr(f.filename)}</span><button data-sha="${escapeAttr(state.ghCommitDetail.sha)}" data-path="${escapeAttr(f.filename)}" onclick="restoreFileFromCommit(this.dataset.sha, this.dataset.path)" class="btn-purple px-3 py-1.5 rounded-xl font-bold shrink-0">↺ Restore</button></div>`).join("")}</div></div>` : `<div class="space-y-2">${(state.ghCommitsList || []).map((c) => `<button data-sha="${escapeAttr(c.sha)}" onclick="inspectGhCommit(this.dataset.sha)" class="w-full text-left p-3 rounded-2xl bg-[#121024] border border-[#2c2754] hover:border-violet-500 space-y-1"><div class="flex justify-between"><b class="text-purple-300 font-mono">${escapeAttr(c.sha.slice(0, 7))}</b><span class="text-[10px] text-slate-400">${escapeAttr((c.commit?.author?.date || "").slice(0, 10))}</span></div><p class="font-semibold text-white truncate">${escapeAttr(c.commit?.message || "")}</p></button>`).join("")}</div>`}</div></div>` : ""}
 
         ${state.ghIconModalOpen ? `<div onclick="if(event.target===this){state.ghIconModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3.5 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">🎨 App Icon &amp; Splash Studio</h3><button onclick="state.ghIconModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><p class="text-slate-300">১টি PNG/JPG লোগো সিলেক্ট করুন — সব <code>mipmap-*</code> সাইজের <code>ic_launcher.png</code> ও Splash তৈরি হয়ে GitHub-এ পুশ হবে।</p><label class="block w-full py-3.5 px-4 rounded-2xl border-2 border-dashed border-violet-500/50 text-center font-bold cursor-pointer bg-[#121024]">${state.iconStudioCfg?.previewUrl ? `<img src="${state.iconStudioCfg.previewUrl}" class="w-20 h-20 mx-auto rounded-2xl object-cover mb-2" style="background:${escapeAttr(state.iconStudioCfg.bgColor || "#ffffff")};padding:${Number(state.iconStudioCfg.paddingPct || 0)}px"/><span>Change Logo Image</span>` : "📷 Tap to Choose Logo (PNG/JPG)"}<input type="file" accept="image/*" class="hidden" onchange="onIconStudioFilePicked(event)" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="font-bold text-slate-300">Background Color</label><input type="color" value="${escapeAttr(state.iconStudioCfg?.bgColor || "#ffffff")}" onchange="state.iconStudioCfg.bgColor=this.value; render()" class="w-full h-11 mt-1 rounded-xl bg-[#121024] border border-[#342f61] p-1" /></div><div><label class="font-bold text-slate-300">Padding (${state.iconStudioCfg?.paddingPct ?? 8}%)</label><input type="range" min="0" max="25" value="${state.iconStudioCfg?.paddingPct ?? 8}" oninput="state.iconStudioCfg.paddingPct=this.value; render()" class="w-full mt-3 accent-violet-500" /></div></div><label class="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" ${state.iconStudioCfg?.includeSplash !== false ? "checked" : ""} onchange="state.iconStudioCfg.includeSplash=this.checked" class="accent-violet-500 w-4 h-4" /><span>Also generate Splash Logo &amp; XML</span></label><button onclick="uploadGeneratedIconPack()" class="w-full btn-purple py-3.5 rounded-2xl font-extrabold text-sm">🚀 Generate &amp; Push to GitHub</button></div></div>` : ""}
-
-        ${state.ghAiModalOpen ? `<div onclick="if(event.target===this){state.ghAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ Cursor Multi-File Agent</h3><button onclick="state.ghAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><textarea id="ghAiPromptInput" rows="3" placeholder="পুরো প্রজেক্টে নতুন স্ক্রিন, ফিচার বা বাগ ফিক্স করতে লিখুন..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.ghAiPrompt || "")}</textarea><div class="flex flex-wrap gap-2"><button onclick="runAiStudioPrompt('custom', false)" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Generate</button><button onclick="runAiStudioPrompt('custom', true)" class="btn-purple px-4 py-2.5 rounded-xl font-bold">🤖 Auto-Push &amp; Build</button>${ab?.errorSummary || ab?.rawLogText || (ab?.compilerErrors || []).length ? `<button onclick="runAiStudioPrompt('fix_build', true)" class="px-4 py-2.5 rounded-xl bg-rose-500/25 border border-rose-500/40 text-rose-200 font-bold">🛠 Fix &amp; Rebuild</button>` : ""}<button onclick="state.ghAiModalOpen=false; switchPageFromIde('#/settings')" class="px-3 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ API Key</button></div>${state.ghAiLoading ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2"><div class="flex items-center gap-2 text-purple-300 font-bold"><span class="spinner"></span> Cursor AI working...</div><div id="ghAiLiveStream" class="text-slate-200 leading-relaxed max-h-48 overflow-y-auto"></div></div>` : state.ghAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><div class="text-slate-200 max-h-44 overflow-y-auto leading-relaxed">${formatAiMarkdownSafe(state.ghAiResponse)}</div>${(state.ghAiFiles || []).length ? `<div class="space-y-1">${state.ghAiFiles.map((f) => `<div class="px-3 py-1.5 rounded-xl bg-[#191632] text-sky-300 font-mono text-[11px] flex justify-between"><span>${escapeAttr(f.path)}</span><span class="text-emerald-300">+${f.lines} lines</span></div>`).join("")}</div>` : ""}${(state.ghAiFiles || []).length ? `<div class="grid grid-cols-2 gap-2"><button onclick="applyAllGhAiFiles(false)" class="btn-purple py-2.5 rounded-xl font-bold">⚡ Push All (${state.ghAiFiles.length})</button><button onclick="applyAllGhAiFiles(true)" class="bg-emerald-600 text-white py-2.5 rounded-xl font-bold">🚀 Push &amp; Build APK</button></div>` : state.ghAiExtractedCode ? `<button onclick="applyAiCodeToEditor()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to Active Editor File</button>` : ""}</div>` : ""}</div></div>` : ""}
 
         ${state.ghPermsModalOpen ? `<div onclick="if(event.target===this){state.ghPermsModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">🛡 Permissions &amp; AdMob</h3><button onclick="state.ghPermsModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><div class="space-y-1.5">${ANDROID_PERMISSIONS.map((p) => `<label class="flex items-center justify-between p-3 rounded-2xl bg-[#121024] border border-[#2c2754] cursor-pointer"><div><b>${p.label}</b><p class="text-[10px] text-slate-400">${p.desc}</p></div><input type="checkbox" ${state.ghPermsSelection?.[p.id] ? "checked" : ""} onchange="state.ghPermsSelection['${p.id}']=this.checked" class="accent-violet-500 w-4 h-4" /></label>`).join("")}</div><div><label class="font-bold text-slate-300">Google AdMob App ID (Optional)</label><input id="ghAdmobIdInp" placeholder="ca-app-pub-3940256099942544~3347511713" class="studio-input w-full mt-1 bg-[#121024] border border-[#3b3569] rounded-2xl px-3.5 py-2 text-white font-mono" /></div><button onclick="applyPermsAndAdmobToRepo()" class="w-full btn-purple py-3.5 rounded-2xl font-bold">✅ Apply to Manifest &amp; Gradle</button></div></div>` : ""}
 
