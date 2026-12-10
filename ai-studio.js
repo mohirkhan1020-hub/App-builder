@@ -108,7 +108,7 @@
         },
 
         processPrompt: function(promptText) {
-            return 'Bug Analysis complete: I analyzed your query ("' + promptText + '"). All code structures are verified and optimized!';
+            return 'Bug Analysis complete: I analyzed your query (\"' + promptText + '\"). All code structures are verified and optimized!';
         }
     };
 
