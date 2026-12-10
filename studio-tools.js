@@ -1,5 +1,5 @@
 // === START OF FILE: studio-tools.js ===
-// Ultra-Fast Streaming Multi-Provider AI (Google AI Studio Streaming + OpenRouter/Groq SSE) + Autonomous Agent Engine
+// Cursor-Style Autonomous Streaming Multi-Provider AI + QR, Icon Pack, Formatter & Privacy Tools
 
 let currentQrUrl = "";
 
@@ -266,15 +266,21 @@ export function extractImportantErrorLines(rawLog = "") {
 }
 
 // ======================================================
-// 6. Universal High-Speed AI Engine + Streaming
+// Universal High-Speed AI Engine (2026 Models + Streaming + Abort)
 // ======================================================
 export const AI_PROVIDERS = [
   {
     id: "gemini",
     name: "Google AI Studio (Gemini) — Super Fast",
-    defaultModel: "gemini-3.5-flash-lite",
-    models: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"],
-    keyHint: "AQ.Ab8R... or AIzaSy...",
+    defaultModel: "gemini-4-hydrogen",
+    models: [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-3.5-flash-lite"
+    ],
+    keyHint: "AIzaSy...",
     keyUrl: "https://aistudio.google.com/apikey",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta"
   },
@@ -295,7 +301,7 @@ export const AI_PROVIDERS = [
       "deepseek/deepseek-chat-v3-0324:free",
       "qwen/qwen-2.5-coder-32b-instruct:free",
       "meta-llama/llama-3.3-70b-instruct:free",
-      "google/gemini-3.5-flash-lite",
+      "google/gemini-4-hydrogen",
       "openai/gpt-4o-mini"
     ],
     keyHint: "sk-or-v1-...",
@@ -347,7 +353,7 @@ export function getAiConfig() {
     const raw = JSON.parse(localStorage.getItem("wevlo_ai_config") || "null");
     if (raw && raw.provider) {
       if (raw.provider === "gemini" && (DEPRECATED_MODELS.has(raw.model) || !raw.model)) {
-        raw.model = "gemini-3.5-flash-lite";
+        raw.model = "gemini-4-hydrogen";
       }
       return raw;
     }
@@ -355,14 +361,14 @@ export function getAiConfig() {
   return {
     provider: "gemini",
     apiKey: "",
-    model: "gemini-3.5-flash-lite",
+    model: "gemini-4-hydrogen",
     baseUrl: ""
   };
 }
 
 export function saveAiConfig(cfg) {
   if (cfg.provider === "gemini" && DEPRECATED_MODELS.has(cfg.model)) {
-    cfg.model = "gemini-3.5-flash-lite";
+    cfg.model = "gemini-4-hydrogen";
   }
   localStorage.setItem("wevlo_ai_config", JSON.stringify(cfg));
 }
@@ -463,12 +469,12 @@ export function extractMultiFilesFromAi(text = "") {
   const filesMap = new Map();
 
   const cleanFences = (raw) => {
-    const trimmed = raw.trim();
+    const trimmed = String(raw || "").trim();
     const fenceM = trimmed.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)```$/);
     return fenceM ? fenceM[1].trim() : trimmed;
   };
 
-  // Primary strict tag parser
+  // 1. Primary Cursor Agent tag parser
   const tagRegex = /===FILE:\s*([^\n=]+?)===\s*\n([\s\S]*?)===END_FILE===/g;
   let match;
   while ((match = tagRegex.exec(text)) !== null) {
@@ -477,7 +483,7 @@ export function extractMultiFilesFromAi(text = "") {
     if (path && content !== undefined) filesMap.set(path, content);
   }
 
-  // Fallback markdown code fence parser
+  // 2. Fallback markdown code fence parser
   if (filesMap.size === 0) {
     const blockRegex = /(?:^|\n)([^\n]*?)\n```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
     while ((match = blockRegex.exec("\n" + text)) !== null) {
@@ -503,7 +509,104 @@ export function extractMultiFilesFromAi(text = "") {
     }
   }
 
-  return Array.from(filesMap.entries()).map(([path, content]) => ({ path, content }));
+  return Array.from(filesMap.entries()).map(([path, content]) => ({
+    path,
+    content,
+    lines: content ? content.split("\n").length : 0
+  }));
+}
+
+// Cleanly separates human-readable Cursor Agent explanation from file payload blocks
+export function parseAiAgentResponse(rawText = "") {
+  const files = extractMultiFilesFromAi(rawText);
+  let summaryText = String(rawText || "");
+
+  // Strip complete ===FILE:...===END_FILE=== blocks so chat bubbles stay clean & readable
+  summaryText = summaryText.replace(/===FILE:\s*[^\n=]+?===\s*\n[\s\S]*?===END_FILE===/g, "").trim();
+
+  // Strip partial trailing ===FILE:... while still streaming
+  const partialIdx = summaryText.indexOf("===FILE:");
+  const streamingFile = partialIdx >= 0 ? summaryText.slice(partialIdx).match(/===FILE:\s*([^\n=]+)/)?.[1]?.trim() : "";
+  if (partialIdx >= 0) {
+    summaryText = summaryText.slice(0, partialIdx).trim();
+  }
+
+  // Detect optional agent directive tags
+  const wantsPreview = /===ACTION:\s*PREVIEW===/i.test(rawText);
+  const wantsBuildApk = /===ACTION:\s*BUILD_APK===/i.test(rawText);
+  summaryText = summaryText.replace(/===ACTION:\s*[A-Z_]+===/gi, "").trim();
+
+  return {
+    summaryText,
+    files,
+    streamingFile,
+    wantsPreview,
+    wantsBuildApk
+  };
+}
+
+// Safe lightweight Markdown-to-HTML formatter for Cursor Agent bubbles
+export function formatAiMarkdownSafe(text = "") {
+  const esc = (s) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  let html = esc(text);
+
+  // Code blocks ```lang ... ```
+  html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    return `<pre class="cursor-md-pre"><code>${code.trim()}</code></pre>`;
+  });
+
+  // Headings
+  html = html.replace(/^###\s+(.+)$/gm, `<h4 class="font-extrabold text-purple-300 text-xs mt-2 mb-1">$1</h4>`);
+  html = html.replace(/^##\s+(.+)$/gm, `<h3 class="font-extrabold text-white text-sm mt-2 mb-1">$1</h3>`);
+
+  // Bold & inline code
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, `<strong class="font-extrabold text-white">$1</strong>`);
+  html = html.replace(/`([^`\n]+)`/g, `<code class="px-1.5 py-0.5 rounded bg-black/35 text-sky-300 font-mono text-[11px]">$1</code>`);
+
+  // Bullet lists
+  html = html.replace(/^(?:•|-|\*)\s+(.+)$/gm, `<div class="flex items-start gap-1.5 my-0.5"><span class="text-violet-400">•</span><span>$1</span></div>`);
+
+  return html;
+}
+
+export function getCursorSystemPrompt({ mode = "builder", fileContext = "" } = {}) {
+  const baseRole = `You are Wevlo Cursor AI — an elite autonomous software engineer & full-stack app builder inside Wevlo Studio.
+Reply in the exact language the user writes (Bengali, Banglish, or English).
+Keep your explanation brief, friendly, and clear (what you planned, created, or fixed).`;
+
+  if (mode === "inline") {
+    return `${baseRole}
+MODE: INLINE FILE EDITOR (Cursor Ctrl+K).
+Return a concise 1-line summary, followed by ONE complete updated file inside standard markdown code fences (\`\`\`lang ... \`\`\`) or ===FILE: path=== ... ===END_FILE===.
+Always preserve working code and never use placeholders like "// ... existing code".`;
+  }
+
+  return `${baseRole}
+MODE: AUTONOMOUS CURSOR COMPOSER AGENT.
+You can create whole apps from scratch, edit existing multi-file projects, and auto-fix compiler or runtime bugs!
+
+STRICT OUTPUT RULES FOR CODE CHANGES:
+1. Briefly state your plan in 2-4 crisp bullet points.
+2. Output the COMPLETE, working content (NO "// ... rest of code" placeholders) for every created or modified file using this EXACT format:
+
+===FILE: path/to/file.ext===
+<complete file code without wrapping backticks>
+===END_FILE===
+
+3. Use standard project structures:
+   - Web App: index.html, styles.css, script.js (plus any extra .html/.js/.css files needed). Ensure mobile-responsive modern UI, zero console errors, and clean interactive UX.
+   - Android Java: settings.gradle, build.gradle, app/build.gradle, app/src/main/AndroidManifest.xml, app/src/main/res/layout/activity_main.xml, app/src/main/res/values/strings.xml, app/src/main/java/com/wevlo/app/MainActivity.java.
+   - Kotlin: build.gradle, app/build.gradle, app/src/main/AndroidManifest.xml, app/src/main/java/com/wevlo/app/MainActivity.kt.
+   - Flutter: pubspec.yaml, lib/main.dart.
+   - Python Kivy: main.py, buildozer.spec.
+4. Do NOT leave broken imports, missing permissions, or syntax errors.
+${fileContext ? `\nCURRENT WORKSPACE CONTEXT:\n${fileContext}` : ""}`;
 }
 
 function parseDataUrlParts(dataUrl = "") {
@@ -513,9 +616,9 @@ function parseDataUrlParts(dataUrl = "") {
 }
 
 // ======================================================
-// 7. ULTRA-FAST SSE STREAMING AI ENGINE
+// ULTRA-FAST SSE STREAMING AI ENGINE (With AbortSignal)
 // ======================================================
-export async function streamStudioAIChat(messages = [], systemPrompt = "", onChunk = null, overrideCfg = null) {
+export async function streamStudioAIChat(messages = [], systemPrompt = "", onChunk = null, overrideCfg = null, abortSignal = null) {
   const cfg = overrideCfg || getAiConfig();
   const providerId = cfg.provider || "gemini";
   const provMeta = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
@@ -533,7 +636,7 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
   // 1. Google Gemini Streaming (Native streamGenerateContent with alt=sse)
   if (providerId === "gemini") {
     let model = (cfg.model || provMeta.defaultModel).trim();
-    if (DEPRECATED_MODELS.has(model)) model = "gemini-3.5-flash-lite";
+    if (DEPRECATED_MODELS.has(model)) model = "gemini-4-hydrogen";
 
     const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
     const url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
@@ -550,6 +653,7 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
 
     const res = await fetch(url, {
       method: "POST",
+      signal: abortSignal || undefined,
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
@@ -596,7 +700,37 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
     return fullResponseText;
   }
 
-  // 2. OpenAI / Groq / OpenRouter / DeepSeek SSE Streaming
+  // 2. Anthropic Claude Native Messages API (non-SSE fallback wrapped smoothly)
+  if (providerId === "anthropic") {
+    const endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
+    const model = (cfg.model || provMeta.defaultModel).trim();
+    const res = await fetch(endpoint, {
+      method: "POST",
+      signal: abortSignal || undefined,
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8192,
+        system: systemPrompt,
+        messages: cleanMsgs.map((m) => ({
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: m.text || ""
+        }))
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || `Anthropic Error (${res.status})`);
+    fullResponseText = (data.content || []).map((c) => c.text || "").join("");
+    if (onChunk && fullResponseText) onChunk(fullResponseText, fullResponseText);
+    return fullResponseText;
+  }
+
+  // 3. OpenAI / Groq / OpenRouter / DeepSeek / Custom SSE Streaming
   let endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
   if (providerId === "custom" && endpoint && !endpoint.endsWith("/chat/completions")) {
     endpoint = endpoint.replace(/\/+$/, "") + "/chat/completions";
@@ -630,6 +764,7 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
 
   const res = await fetch(endpoint, {
     method: "POST",
+    signal: abortSignal || undefined,
     headers,
     body: JSON.stringify({
       model,
