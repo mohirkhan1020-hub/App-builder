@@ -372,7 +372,7 @@ export function detectFramework(treeFiles = []) {
   if (paths.some((p) => p.endsWith(".kt") || p.endsWith(".kts"))) return "kotlin";
   return "java";
 }
-// === END: gradle-analyzer.js — PART 1 OF 2 ===// Created with Wevlo Studio
+// === END: gradle-analyzer.js — PART 1 OF 2 ===
 // === START: gradle-analyzer.js — PART 2 OF 2 ===
 
 const CORE_REQUIRED_GROUPS = {
@@ -386,6 +386,7 @@ const CORE_REQUIRED_GROUPS = {
 function getZeroCodeUpdaterStepYaml() {
   return `      - name: Inject Auto-Version & Zero-Code App Updater
         run: |
+          set -o pipefail
           for CANDIDATE in "app" "android/app"; do
             if [ -d "$CANDIDATE" ]; then
               APP_DIR="$CANDIDATE"
@@ -397,7 +398,7 @@ function getZeroCodeUpdaterStepYaml() {
             VC=$(jq -r '.versionCode // empty' version.json 2>/dev/null || true)
             VN=$(jq -r '.versionName // empty' version.json 2>/dev/null || true)
             if [ -n "$VC" ] && [ -n "$VN" ]; then
-              python3 - "$APP_DIR" "$VC" "$VN" << 'PYEOF'
+              python3 - "$APP_DIR" "$VC" "$VN" << 'PYEOF' 2>&1 | tee -a build-output.log
           import os, re, sys
           app_dir, vc, vn = sys.argv[1], sys.argv[2], sys.argv[3]
           for gname in ["build.gradle", "build.gradle.kts"]:
@@ -501,7 +502,7 @@ function getZeroCodeUpdaterStepYaml() {
           WEVLO_JAVA_EOF
           sed -i "s|__WEVLO_REPO__|\${{ github.repository }}|g" "$APP_DIR/src/main/java/com/wevlo/updater/WevloInitProvider.java"
           sed -i "s|__WEVLO_BRANCH__|\${{ github.ref_name }}|g" "$APP_DIR/src/main/java/com/wevlo/updater/WevloInitProvider.java"
-          python3 - "$APP_DIR/src/main/AndroidManifest.xml" << 'MANEOF'
+          python3 - "$APP_DIR/src/main/AndroidManifest.xml" << 'MANEOF' 2>&1 | tee -a build-output.log
           import os, sys
           mp = sys.argv[1]
           if os.path.isfile(mp):
@@ -517,6 +518,7 @@ function getZeroCodeUpdaterStepYaml() {
 function getPersistentKeystoreStepYaml() {
   return `      - name: Prepare Permanent Release Keystore
         run: |
+          set -o pipefail
           mkdir -p keystore
           KEYSTORE_PATH="keystore/wevlo_release.jks"
           KEY_PASS="\${{ secrets.WEVLO_KEY_PASS }}"
@@ -524,12 +526,12 @@ function getPersistentKeystoreStepYaml() {
           if [ -z "$KEY_PASS" ]; then KEY_PASS="wevloStudioAppSecret2026"; fi
           if [ -z "$ALIAS_NAME" ]; then ALIAS_NAME="wevlokey"; fi
           if [ -f "$KEYSTORE_PATH" ] && keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEY_PASS" >/dev/null 2>&1; then
-            echo "Valid Keystore found in repository. Preserving signature."
+            echo "Valid Keystore found in repository. Preserving signature." | tee -a build-output.log
           elif [ -n "\${{ secrets.WEVLO_KEYSTORE_B64 }}" ]; then
-            echo "\${{ secrets.WEVLO_KEYSTORE_B64 }}" | base64 -d > "$KEYSTORE_PATH"
+            echo "\${{ secrets.WEVLO_KEYSTORE_B64 }}" | base64 -d > "$KEYSTORE_PATH" 2>&1 | tee -a build-output.log
           else
             rm -f "$KEYSTORE_PATH"
-            keytool -genkeypair -v -keystore "$KEYSTORE_PATH" -alias "$ALIAS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KEY_PASS" -keypass "$KEY_PASS" -dname "CN=Wevlo App, OU=Studio, O=Wevlo, L=Global, ST=Studio, C=US"
+            keytool -genkeypair -v -keystore "$KEYSTORE_PATH" -alias "$ALIAS_NAME" -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KEY_PASS" -keypass "$KEY_PASS" -dname "CN=Wevlo App, OU=Studio, O=Wevlo, L=Global, ST=Studio, C=US" 2>&1 | tee -a build-output.log
             git config user.name "Wevlo Studio Bot"
             git config user.email "bot@wevlo.studio"
             git add "$KEYSTORE_PATH"
@@ -541,6 +543,7 @@ function getPersistentKeystoreStepYaml() {
 function getSignApksStepYaml(searchPath = ".") {
   return `      - name: Sign APKs with Permanent Keystore
         run: |
+          set -o pipefail
           SDK_DIR="\${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           BUILD_TOOLS_DIR=$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           KEY_PASS="\${{ secrets.WEVLO_KEY_PASS }}"
@@ -554,8 +557,8 @@ function getSignApksStepYaml(searchPath = ".") {
             BASE=$(basename "$F")
             if [ -n "$BUILD_TOOLS_DIR" ] && [ -f "keystore/wevlo_release.jks" ]; then
               SIGNED_BASE="\${BASE/-unsigned/}"
-              "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$F" "wevlo_signed_out/aligned_$BASE"
-              "$BUILD_TOOLS_DIR/apksigner" sign --ks keystore/wevlo_release.jks --ks-pass "pass:$KEY_PASS" --key-pass "pass:$KEY_PASS" --ks-key-alias "$ALIAS_NAME" --out "wevlo_signed_out/$SIGNED_BASE" "wevlo_signed_out/aligned_$BASE"
+              "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$F" "wevlo_signed_out/aligned_$BASE" 2>&1 | tee -a build-output.log
+              "$BUILD_TOOLS_DIR/apksigner" sign --ks keystore/wevlo_release.jks --ks-pass "pass:$KEY_PASS" --key-pass "pass:$KEY_PASS" --ks-key-alias "$ALIAS_NAME" --out "wevlo_signed_out/$SIGNED_BASE" "wevlo_signed_out/aligned_$BASE" 2>&1 | tee -a build-output.log
               rm -f "wevlo_signed_out/aligned_$BASE"
               if [ -z "$FIRST_SIGNED" ]; then FIRST_SIGNED="wevlo_signed_out/$SIGNED_BASE"; fi
             else
@@ -568,6 +571,24 @@ function getSignApksStepYaml(searchPath = ".") {
           fi
           mapfile -t AABS < <(find ${searchPath} -type f -name "*.aab" ! -path "*/intermediates/*" 2>/dev/null)
           for B in "\${AABS[@]}"; do cp "$B" "wevlo_signed_out/"; done`;
+}
+
+function getFailureLogUploadStepsYaml() {
+  return `      - name: Upload Failure Log Artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: build-output.log
+          if-no-files-found: ignore
+      - name: Upload Failure Log Release
+        if: failure()
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          if [ ! -f "build-output.log" ]; then echo "Step failed before build log started." > build-output.log; fi
+          gh release delete log-latest -y || true
+          gh release create log-latest build-output.log --prerelease --title "Latest Build Log" --notes "Build log" || true`;
 }
 
 export function generateWorkflowYaml(branch = "main", gradleTask = "assembleDebug", versionName = "1.0", useCloudSigning = false, framework = "java", packageName = "com.wevlo.app") {
@@ -598,6 +619,7 @@ jobs:
           cache: true
       - name: Setup Android Structure
         run: |
+          set -o pipefail
           if [ ! -f "android/gradlew" ]; then
             mkdir -p .wevlo_bak
             cp -r lib .wevlo_bak/ 2>/dev/null || true
@@ -606,7 +628,7 @@ jobs:
             cp android/app/src/main/AndroidManifest.xml .wevlo_bak/AndroidManifest.xml 2>/dev/null || true
             cp android/app/build.gradle .wevlo_bak/app_build.gradle 2>/dev/null || true
             cp -r android/app/src/main/kotlin .wevlo_bak/kotlin 2>/dev/null || true
-            flutter create --org ${safeOrg} --platforms=android .
+            flutter create --org ${safeOrg} --platforms=android . 2>&1 | tee -a build-output.log
             rm -rf lib && cp -r .wevlo_bak/lib . 2>/dev/null || true
             [ -d ".wevlo_bak/assets" ] && rm -rf assets && cp -r .wevlo_bak/assets . || true
             [ -f ".wevlo_bak/pubspec.yaml" ] && cp .wevlo_bak/pubspec.yaml pubspec.yaml || true
@@ -622,7 +644,7 @@ ${getPersistentKeystoreStepYaml()}
       - name: Build Flutter
         run: |
           set -o pipefail
-          flutter pub get 2>&1 | tee build-output.log
+          flutter pub get 2>&1 | tee -a build-output.log
           ${flCmd} 2>&1 | tee -a build-output.log
 ${getSignApksStepYaml("build/app/outputs")}
       - name: Upload Build Artifact
@@ -642,15 +664,7 @@ ${getSignApksStepYaml("build/app/outputs")}
             TAG="v${safeTagVer}-\${{ github.run_number }}"
             gh release create "$TAG" "\${FILES[@]}" --title "$TAG" --notes "Built with Wevlo (Fixed Keystore)" || gh release upload "$TAG" "\${FILES[@]}" --clobber
           fi
-      - name: Upload Failure Log
-        if: failure()
-        env:
-          GH_TOKEN: \${{ github.token }}
-        run: |
-          if [ -f "build-output.log" ]; then
-            gh release delete log-latest -y || true
-            gh release create log-latest build-output.log --prerelease --title "Latest Build Log" --notes "Build log" || true
-          fi
+${getFailureLogUploadStepsYaml()}
 `;
   }
 
@@ -678,7 +692,7 @@ jobs:
       - name: Prepare Capacitor Android
         run: |
           set -o pipefail
-          npm install 2>&1 | tee build-output.log
+          npm install 2>&1 | tee -a build-output.log
           if [ ! -d "android" ]; then npx cap add android 2>&1 | tee -a build-output.log; fi
           npx cap sync android 2>&1 | tee -a build-output.log
 ${getZeroCodeUpdaterStepYaml()}
@@ -707,15 +721,7 @@ ${getSignApksStepYaml("android/app/build/outputs")}
             TAG="v${safeTagVer}-\${{ github.run_number }}"
             gh release create "$TAG" "\${FILES[@]}" --title "$TAG" --notes "Built with Wevlo (Fixed Keystore)" || gh release upload "$TAG" "\${FILES[@]}" --clobber
           fi
-      - name: Upload Failure Log
-        if: failure()
-        env:
-          GH_TOKEN: \${{ github.token }}
-        run: |
-          if [ -f "build-output.log" ]; then
-            gh release delete log-latest -y || true
-            gh release create log-latest build-output.log --prerelease --title "Latest Build Log" --notes "Build log" || true
-          fi
+${getFailureLogUploadStepsYaml()}
 `;
   }
 
@@ -733,9 +739,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ArtemSBulgakov/buildozer-action@v1
+        continue-on-error: true
+        id: pybuild
         with:
           command: "buildozer android debug"
           buildozer_version: "stable"
+      - name: Collect Python Build Log
+        if: always()
+        run: |
+          find . -maxdepth 3 -name "*.log" -exec cat {} + > build-output.log 2>/dev/null || true
+          if [ "\${{ steps.pybuild.outcome }}" != "success" ]; then
+            echo "Buildozer failed! Check log details above." >> build-output.log
+            exit 1
+          fi
 ${getPersistentKeystoreStepYaml()}
 ${getSignApksStepYaml("bin")}
       - name: Upload Build Artifact
@@ -755,6 +771,7 @@ ${getSignApksStepYaml("bin")}
             TAG="v${safeTagVer}-\${{ github.run_number }}"
             gh release create "$TAG" "\${FILES[@]}" --title "$TAG" --notes "Built with Wevlo (Fixed Keystore)" || gh release upload "$TAG" "\${FILES[@]}" --clobber
           fi
+${getFailureLogUploadStepsYaml()}
 `;
   }
 
@@ -785,9 +802,9 @@ ${getPersistentKeystoreStepYaml()}
           set -o pipefail
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew ${cmd} --no-daemon --stacktrace 2>&1 | tee build-output.log
+            ./gradlew ${cmd} --no-daemon --stacktrace 2>&1 | tee -a build-output.log
           else
-            gradle ${cmd} --no-daemon --stacktrace 2>&1 | tee build-output.log
+            gradle ${cmd} --no-daemon --stacktrace 2>&1 | tee -a build-output.log
           fi
 ${getSignApksStepYaml(".")}
       - name: Upload Build Artifact
@@ -807,23 +824,19 @@ ${getSignApksStepYaml(".")}
             TAG="v${safeTagVer}-\${{ github.run_number }}"
             gh release create "$TAG" "\${FILES[@]}" --title "$TAG" --notes "Built with Wevlo (Fixed Keystore)" || gh release upload "$TAG" "\${FILES[@]}" --clobber
           fi
-      - name: Upload Failure Log
-        if: failure()
-        env:
-          GH_TOKEN: \${{ github.token }}
-        run: |
-          if [ -f "build-output.log" ]; then
-            gh release delete log-latest -y || true
-            gh release create log-latest build-output.log --prerelease --title "Latest Build Log" --notes "Build log" || true
-          fi
+${getFailureLogUploadStepsYaml()}
 `;
 }
 
 export function extractCompilerErrors(logText = "") {
   const errors = [];
   const seen = new Set();
-  for (const raw of logText.split("\n")) {
-    const m = raw.match(/([A-Za-z0-9_./-]+\.(?:java|kt|kts|dart|py|xml|gradle|ya?ml)):(\d+):\s*(error|warning)?:?\s*(.+)/i);
+  const lines = String(logText || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    // Java, Kotlin, Dart, Gradle, XML, YAML
+    const m = raw.match(/(?:e:\s*file:\/\/\/[^:]*\/)?([A-Za-z0-9_./-]+\.(?:java|kt|kts|dart|py|xml|gradle|ya?ml)):(\d+)(?::\d+)?:\s*(error|warning)?:?\s*(.+)/i);
     if (m) {
       const file = m[1].replace(/^.*\/(app\/|lib\/|www\/|\.github\/|main\.py|settings\.gradle|build\.gradle)/, "$1");
       const key = `${file}:${m[2]}:${m[4].trim()}`;
@@ -831,11 +844,30 @@ export function extractCompilerErrors(logText = "") {
         seen.add(key);
         errors.push({ file, line: Number(m[2]), severity: (m[3] || "error").toLowerCase(), message: m[4].trim() });
       }
-    } else if (/^FAILURE:|>\s*Execution failed for task/i.test(raw.trim())) {
-      errors.push({ file: "Build", line: 1, severity: "error", message: raw.trim() });
+      continue;
+    }
+    // Python traceback file/line
+    const pyM = raw.match(/File\s+"([^"]+\.py)",\s+line\s+(\d+)/i);
+    if (pyM) {
+      const nextMsg = (lines[i + 1] || "") + " " + (lines[i + 2] || "");
+      const file = pyM[1].split("/").pop();
+      const key = `${file}:${pyM[2]}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        errors.push({ file, line: Number(pyM[2]), severity: "error", message: nextMsg.trim() || raw });
+      }
+      continue;
+    }
+    // Gradle / npm / Buildozer general failure blocks
+    if (/^(FAILURE:|>\s*Execution failed for task|\*\s*What went wrong:|npm ERR!|##\[error\]|ERROR:)/i.test(raw)) {
+      const msg = raw + (lines[i + 1] && lines[i + 1].trim().startsWith(">") ? " " + lines[i + 1].trim() : "");
+      if (!seen.has(msg)) {
+        seen.add(msg);
+        errors.push({ file: "Build", line: 1, severity: "error", message: msg });
+      }
     }
   }
-  return errors.slice(0, 25);
+  return errors.slice(0, 30);
 }
 
 export function lintYamlWorkflow(path, content, branch = "main", framework = "java") {
