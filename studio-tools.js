@@ -1,5 +1,5 @@
 // === START OF FILE: studio-tools.js ===
-// Multi-Provider AI (Google AI Studio Gemini 3.5/3.8 + Free/Paid/Custom APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
+// Auto Live Model Fetcher (Google AI Studio + All Free/Paid APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
 
 // ======================================================
 // 1. QR Code Share Modal Helpers
@@ -284,7 +284,7 @@ export function extractImportantErrorLines(rawLog = "") {
 }
 
 // ======================================================
-// 6. Universal AI Engine (Google AI Studio Gemini 3.5/3.8 + ALL Free & Paid APIs)
+// 6. Universal AI Engine + LIVE Auto Model Discovery (Free & Paid)
 // ======================================================
 export const AI_PROVIDERS = [
   {
@@ -377,17 +377,10 @@ export const AI_PROVIDERS = [
   }
 ];
 
-const DEPRECATED_GEMINI_MODELS = new Set(["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"]);
-
 export function getAiConfig() {
   try {
     const raw = JSON.parse(localStorage.getItem("wevlo_ai_config") || "null");
-    if (raw && raw.provider) {
-      if (raw.provider === "gemini" && DEPRECATED_GEMINI_MODELS.has((raw.model || "").trim())) {
-        raw.model = "gemini-3.5-flash-lite";
-      }
-      return raw;
-    }
+    if (raw && raw.provider) return raw;
   } catch {}
   return {
     provider: "gemini",
@@ -399,6 +392,117 @@ export function getAiConfig() {
 
 export function saveAiConfig(cfg) {
   localStorage.setItem("wevlo_ai_config", JSON.stringify(cfg));
+}
+
+export function getCachedAiModels(providerId) {
+  try {
+    const list = JSON.parse(localStorage.getItem("wevlo_ai_models_" + providerId) || "null");
+    if (Array.isArray(list) && list.length) return list;
+  } catch {}
+  const meta = AI_PROVIDERS.find((p) => p.id === providerId);
+  return (meta?.models || []).map((id) => ({
+    id,
+    label: id,
+    isFree: id.includes(":free") || providerId === "groq" || providerId === "gemini"
+  }));
+}
+
+export function saveCachedAiModels(providerId, models) {
+  try {
+    localStorage.setItem("wevlo_ai_models_" + providerId, JSON.stringify(models));
+  } catch {}
+}
+
+// Live fetch ALL available models directly from the AI Provider using the user's API key!
+export async function fetchAvailableAiModels(overrideCfg = null) {
+  const cfg = overrideCfg || getAiConfig();
+  const providerId = cfg.provider || "gemini";
+  const provMeta = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
+  const apiKey = (cfg.apiKey || "").trim();
+
+  if (!apiKey && providerId !== "openrouter" && providerId !== "custom") {
+    throw new Error("আগে API Key বসান!");
+  }
+
+  let list = [];
+
+  if (providerId === "gemini") {
+    const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
+    const res = await fetch(`${base}/models?pageSize=100`, {
+      headers: { "x-goog-api-key": apiKey }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || `Failed to list Gemini models (${res.status})`);
+
+    list = (data.models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+      .map((m) => {
+        const id = (m.name || "").replace(/^models\//, "");
+        return {
+          id,
+          label: m.displayName ? `${m.displayName} (${id})` : id,
+          isFree: !/ultra|veo|imagen/i.test(id)
+        };
+      })
+      .filter((m) => m.id && !/imagen|veo|lyria|embedding|aqa|tts/i.test(m.id));
+  } else if (providerId === "openrouter") {
+    const res = await fetch("https://openrouter.ai/api/v1/models", {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || `OpenRouter error (${res.status})`);
+    list = (data.data || []).map((m) => {
+      const p0 = Number(m.pricing?.prompt);
+      const c0 = Number(m.pricing?.completion);
+      const isFree = m.id.endsWith(":free") || (p0 === 0 && c0 === 0);
+      return {
+        id: m.id,
+        label: m.name ? `${m.name} (${m.id})` : m.id,
+        isFree
+      };
+    });
+    // Put Free models at the very top
+    list.sort((a, b) => Number(b.isFree) - Number(a.isFree));
+  } else if (providerId === "anthropic") {
+    const res = await fetch("https://api.anthropic.com/v1/models", {
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      }
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || `Anthropic error (${res.status})`);
+    list = (data.data || []).map((m) => ({
+      id: m.id,
+      label: m.display_name ? `${m.display_name} (${m.id})` : m.id,
+      isFree: false
+    }));
+  } else {
+    // OpenAI-compatible (/models) — Groq, DeepSeek, OpenAI, HuggingFace, Mistral, Custom
+    let modelsUrl = (cfg.baseUrl || provMeta.baseUrl).trim().replace(/\/+$/, "");
+    if (modelsUrl.endsWith("/chat/completions")) modelsUrl = modelsUrl.replace(/\/chat\/completions$/, "/models");
+    else if (!modelsUrl.endsWith("/models")) modelsUrl += "/models";
+
+    const res = await fetch(modelsUrl, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || data.message || `Failed to load models (${res.status})`);
+    const rawArr = data.data || data.models || [];
+    list = rawArr.map((m) => {
+      const id = m.id || m.name || String(m);
+      return {
+        id,
+        label: m.name && m.name !== id ? `${m.name} (${id})` : id,
+        isFree: providerId === "groq" || providerId === "huggingface" || id.includes(":free")
+      };
+    });
+  }
+
+  if (!list.length) throw new Error("No chat models returned by this provider.");
+  saveCachedAiModels(providerId, list);
+  return list;
 }
 
 export function extractCodeBlockFromAi(text = "") {
@@ -420,10 +524,9 @@ export async function callStudioAI(
     throw new Error(`AI API Key সেট করা নেই! Settings → AI Assistant-এ গিয়ে আপনার ${provMeta.name} API Key দিন।`);
   }
 
-  // 1. Google AI Studio (Gemini — supports new AQ. keys & legacy AIza keys, auto-upgrades deprecated model names)
+  // 1. Google AI Studio (Gemini — uses exact user-selected model!)
   if (providerId === "gemini") {
-    let model = (cfg.model || provMeta.defaultModel).trim();
-    if (DEPRECATED_GEMINI_MODELS.has(model)) model = "gemini-3.5-flash-lite";
+    const model = (cfg.model || provMeta.defaultModel).trim();
     const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const res = await fetch(url, {
