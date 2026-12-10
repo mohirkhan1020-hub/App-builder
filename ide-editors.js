@@ -1,4 +1,4 @@
-// === START: ide-editors.js — PART 1 OF 4 ===
+// === START: ide-editors.js — PART 1 OF 3 ===
 
 import {
   APP_FRAMEWORKS,
@@ -35,7 +35,12 @@ import {
   openQrShareModal,
   generateAndroidIconPackFromImage,
   callStudioAI,
+  streamStudioAIChat,
   extractCodeBlockFromAi,
+  extractMultiFilesFromAi,
+  parseAiAgentResponse,
+  formatAiMarkdownSafe,
+  getCursorSystemPrompt,
   stripAnsiCodes,
   extractImportantErrorLines
 } from "./studio-tools.js";
@@ -162,7 +167,6 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
       result.steps = jobs[0].steps.map((s) => ({ name: s.name, status: s.status, conclusion: s.conclusion }));
     }
 
-    // 1. Fetch official GitHub Check-Run Annotations (Exact file, line & error message)
     for (const j of jobs.slice(0, 3)) {
       try {
         const annList = await ghFetch(`/repos/${repoFull}/check-runs/${j.id}/annotations`);
@@ -179,7 +183,6 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
       } catch {}
     }
 
-    // 2. Try native GitHub Actions job logs endpoint (if redirect CORS allows)
     if (jobs[0]?.id) {
       try {
         const res = await fetch(`https://api.github.com/repos/${repoFull}/actions/jobs/${jobs[0].id}/logs`, {
@@ -193,7 +196,6 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
     }
   } catch {}
 
-  // 3. Try build-logs artifact ZIP (uploaded by workflow even if release failed)
   if (!result.rawLogText) {
     try {
       const artRes = await ghFetch(`/repos/${repoFull}/actions/runs/${runId}/artifacts`);
@@ -212,7 +214,6 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
     } catch {}
   }
 
-  // 4. Fallback/merge with log-latest release asset (build-output.log)
   if (!result.rawLogText) {
     try {
       const logAsset = (await ghFetch(`/repos/${repoFull}/releases/tags/log-latest`)).assets?.find((a) => a.name === "build-output.log");
@@ -223,7 +224,6 @@ export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, 
     } catch {}
   }
 
-  // Build synthetic log summary from annotations/steps if raw text is still unavailable
   if (!result.rawLogText && (result.annotations.length || result.steps.length)) {
     const failedSteps = result.steps.filter((s) => s.conclusion === "failure").map((s) => `FAILED STEP: ${s.name}`);
     const annLines = result.annotations.map((a) => `[${a.severity.toUpperCase()}] ${a.file}:${a.line} — ${a.message}`);
@@ -264,7 +264,7 @@ export function buildConsoleInjectedHtml(htmlBody = "", cssBody = "", jsBody = "
 }
 
 // ======================================================
-// 1. Full-Screen Pro Mobile Web Code Editor (With AI + Single/All ZIP Export + Find/Replace + Live Console)
+// 1. Full-Screen Pro Mobile Web Code Editor (Cursor Inline Edit + Multi-File Agent + Self-Healing Console)
 // ======================================================
 export function renderProCodeEditor(ctx) {
   const { state, saveProjects, navigate, showToast, render } = ctx;
@@ -302,7 +302,9 @@ export function renderProCodeEditor(ctx) {
       if (state.edConsoleLogs.length > 80) state.edConsoleLogs.shift();
       const box = document.getElementById("liveConsoleBody");
       const badge = document.getElementById("liveConsoleBadge");
+      const fixBtn = document.getElementById("liveConsoleAutoFixBtn");
       if (badge) badge.textContent = state.edConsoleLogs.length;
+      if (fixBtn && ev.data.level === "error") fixBtn.classList.remove("hidden");
       if (box) {
         const cls = ev.data.level === "error" ? "console-err" : ev.data.level === "warn" ? "console-warn" : "console-info";
         const row = document.createElement("div");
@@ -386,38 +388,132 @@ export function renderProCodeEditor(ctx) {
     cm.focus();
   };
 
-  // Web Editor AI Assistant
-  window.runWebAiPrompt = async () => {
+  // Cursor Inline Edit (Ctrl+K style) inside Web Editor
+  window.runWebCursorInlineEdit = async () => {
     flushWebEditorBuffer();
-    const promptTxt = document.getElementById("webAiPromptInp")?.value.trim();
-    if (!promptTxt) return showToast("Enter a prompt for AI!", "error");
+    const promptTxt = document.getElementById("webInlineInp")?.value.trim();
+    if (!promptTxt) return showToast("কী পরিবর্তন করবেন তা লিখুন!", "error");
+    state.edInlinePrompt = promptTxt;
+    state.edInlineBusy = true;
+    render();
+    try {
+      const sel = window.__wevloCM?.getSelection() || "";
+      const sysPrompt = getCursorSystemPrompt({ mode: "inline" });
+      const userPrompt = `File: ${activeFile.name}\nInstruction: ${promptTxt}\n${sel ? `Selected Snippet:\n\`\`\`\n${sel}\n\`\`\`\n` : ""}Complete Current File:\n\`\`\`\n${activeFile.content || ""}\n\`\`\``;
+      const reply = await streamStudioAIChat([{ role: "user", text: userPrompt }], sysPrompt);
+      const multi = extractMultiFilesFromAi(reply);
+      const nextCode = multi[0]?.content || extractCodeBlockFromAi(reply);
+      if (!nextCode) throw new Error("AI did not return updated code.");
+      state.edInlineBackup = activeFile.content;
+      activeFile.content = nextCode;
+      syncProjectPreviewData(proj);
+      saveProjects();
+      state.edInlinePendingAccept = true;
+      showToast(`✨ Cursor Edit applied to ${activeFile.name} — Accept or Undo!`, "success");
+    } catch (e) {
+      showToast("Inline Edit failed: " + e.message, "error");
+    }
+    state.edInlineBusy = false;
+    render();
+  };
+
+  window.acceptWebInlineEdit = () => {
+    state.edInlinePendingAccept = false;
+    state.edInlineBackup = "";
+    state.edInlineOpen = false;
+    render();
+    showToast("✓ Accepted Cursor changes!", "success");
+  };
+
+  window.rejectWebInlineEdit = () => {
+    if (state.edInlineBackup !== undefined) {
+      activeFile.content = state.edInlineBackup;
+      syncProjectPreviewData(proj);
+      saveProjects();
+    }
+    state.edInlinePendingAccept = false;
+    state.edInlineBackup = "";
+    render();
+    showToast("Reverted changes.", "info");
+  };
+
+  // Cursor Multi-File Agent inside Web Editor (Reads ALL files + JS Console Errors)
+  window.runWebAiPrompt = async (forcedPrompt = null, autoApplyAndRun = false) => {
+    flushWebEditorBuffer();
+    const promptTxt = (forcedPrompt !== null ? forcedPrompt : document.getElementById("webAiPromptInp")?.value || "").trim();
+    if (!promptTxt) return showToast("Enter a prompt for Cursor AI!", "error");
     state.edAiPrompt = promptTxt;
     state.edAiLoading = true;
     state.edAiResponse = "";
+    state.edAiFiles = [];
     render();
     try {
-      const fullPrompt = `Project: ${proj.name}\nActive File: ${activeFile.name}\nRequest: ${promptTxt}\n\nCurrent file code:\n\`\`\`\n${(activeFile.content || "").slice(0, 6000)}\n\`\`\``;
-      const reply = await callStudioAI(fullPrompt);
-      state.edAiResponse = reply;
-      state.edAiExtractedCode = extractCodeBlockFromAi(reply);
+      const ctxFiles = files.map((f) => `===FILE: ${f.name}===\n${(f.content || "").slice(0, 4500)}\n===END_FILE===`).join("\n\n");
+      const errLogs = (state.edConsoleLogs || []).filter((l) => l.level === "error").slice(-8);
+      const sysPrompt = getCursorSystemPrompt({
+        mode: "builder",
+        fileContext: `WEB PROJECT: ${proj.name}\nACTIVE FILE: ${activeFile.name}\n\n${ctxFiles}${errLogs.length ? `\n\n[JS CONSOLE ERRORS]\n${errLogs.map((e) => e.text).join("\n")}` : ""}`
+      });
+      const reply = await streamStudioAIChat([{ role: "user", text: promptTxt }], sysPrompt, (_d, full) => {
+        const el = document.getElementById("webAiLiveStream");
+        if (el) el.innerHTML = formatAiMarkdownSafe(parseAiAgentResponse(full).summaryText || "Writing code...");
+      });
+      const parsed = parseAiAgentResponse(reply);
+      state.edAiResponse = parsed.summaryText || reply;
+      state.edAiFiles = parsed.files;
+      state.edAiExtractedCode = parsed.files[0]?.content || extractCodeBlockFromAi(reply);
+
+      if (autoApplyAndRun && parsed.files.length > 0) {
+        window.applyAllWebAiFiles(true);
+        return;
+      }
     } catch (err) {
       state.edAiResponse = "Error: " + err.message;
     }
     state.edAiLoading = false;
     render();
   };
-  window.applyWebAiCode = () => {
-    if (!state.edAiExtractedCode) return;
-    activeFile.content = state.edAiExtractedCode;
+
+  window.applyAllWebAiFiles = (reopenPreview = false) => {
+    const aiFiles = state.edAiFiles || [];
+    if (!aiFiles.length && state.edAiExtractedCode) {
+      activeFile.content = state.edAiExtractedCode;
+    } else {
+      for (const af of aiFiles) {
+        const cleanName = af.path.replace(/^www\//, "");
+        const existing = files.find((x) => x.name === cleanName);
+        if (existing) existing.content = af.content;
+        else files.push({ name: cleanName, lang: cleanName.split(".").pop().toUpperCase(), content: af.content });
+      }
+    }
     syncProjectPreviewData(proj);
     saveProjects();
     state.edAiModalOpen = false;
+    state.edAiLoading = false;
+    if (reopenPreview) {
+      state.edConsoleLogs = [];
+      state.edQuickPreview = true;
+    }
     render();
-    showToast(`✓ AI code applied to ${activeFile.name}!`, "success");
+    showToast(`✓ Applied ${aiFiles.length || 1} file(s) to "${proj.name}"!`, "success");
+  };
+
+  window.autoFixWebConsoleErrors = async () => {
+    const errs = (state.edConsoleLogs || []).filter((l) => l.level === "error");
+    if (!errs.length) return showToast("No JS console errors detected!", "info");
+    state.edConsoleFixing = true;
+    render();
+    await window.runWebAiPrompt(
+      `Fix these JavaScript runtime errors automatically across the project files:\n${errs.map((e) => "- " + e.text).join("\n")}`,
+      true
+    );
+    state.edConsoleFixing = false;
+    render();
   };
 
   syncProjectPreviewData(proj);
   const quickPreviewDoc = buildConsoleInjectedHtml(proj.html || "", proj.css || "", proj.js || "");
+  const hasConsoleErr = (state.edConsoleLogs || []).some((l) => l.level === "error");
 
   requestAnimationFrame(() => {
     if (!state.edQuickPreview && !state.edDrawerOpen && !state.edAiModalOpen) {
@@ -448,14 +544,22 @@ export function renderProCodeEditor(ctx) {
           <span class="font-extrabold text-sm sm:text-base truncate pl-1">${escapeAttr(proj.name)}</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
-          <button onclick="state.edAiModalOpen=true; render()" title="AI Assistant" class="ai-pill px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95">✨ AI</button>
+          <button onclick="state.edInlineOpen=!state.edInlineOpen; render()" title="Cursor Inline Edit (Ctrl+K)" class="px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95 ${state.edInlineOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-sky-300"}">⌘K Edit</button>
+          <button onclick="state.edAiModalOpen=true; render()" title="Cursor Multi-File Agent" class="ai-pill px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95">✨ Agent</button>
           <button onclick="state.edFindOpen=!state.edFindOpen; render()" title="Find & Replace" class="p-2 rounded-xl ${state.edFindOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-slate-200"} active:scale-95 transition"><i data-lucide="search" class="w-4 h-4"></i></button>
-          <button onclick="cmToolbarAct('format')" title="Format Code" class="p-2 rounded-xl bg-[#27234a] text-sky-300 active:scale-95 transition"><i data-lucide="sparkles" class="w-4 h-4"></i></button>
+          <button onclick="cmToolbarAct('format')" title="Format Code" class="hidden sm:inline-flex p-2 rounded-xl bg-[#27234a] text-sky-300 active:scale-95 transition"><i data-lucide="sparkles" class="w-4 h-4"></i></button>
           <button onclick="saveWebEditorNow()" title="Save" class="p-2 rounded-xl bg-[#27234a] text-emerald-300 active:scale-95 transition"><i data-lucide="save" class="w-4 h-4"></i></button>
           <button onclick="previewWebEditorNow()" title="Run Preview" class="btn-purple px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1"><i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i><span>Run</span></button>
           <button onclick="buildWebEditorNow()" title="Build APK" class="p-2 rounded-xl bg-[#27234a] text-purple-300 active:scale-95 transition"><i data-lucide="rocket" class="w-4 h-4"></i></button>
         </div>
       </div>
+
+      ${state.edInlineOpen ? `
+      <div class="bg-[#1b1836] border-b border-violet-500/40 px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+        <input id="webInlineInp" value="${escapeAttr(state.edInlinePrompt || "")}" onkeydown="if(event.key==='Enter') runWebCursorInlineEdit()" placeholder="Cursor Edit: কী পরিবর্তন করবেন লিখুন (e.g. add dark mode)..." class="bg-[#100e20] border border-violet-500/50 rounded-xl px-3 py-2 text-white flex-1 min-w-[160px]" />
+        <button onclick="runWebCursorInlineEdit()" ${state.edInlineBusy ? "disabled" : ""} class="ai-pill px-3.5 py-2 rounded-xl font-bold shrink-0">${state.edInlineBusy ? "Editing..." : "✨ Apply"}</button>
+        ${state.edInlinePendingAccept ? `<button onclick="acceptWebInlineEdit()" class="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">✓ Accept</button><button onclick="rejectWebInlineEdit()" class="px-3 py-2 rounded-xl bg-rose-600/80 text-white font-bold">↺ Undo</button>` : ""}
+      </div>` : ""}
 
       ${state.edFindOpen ? `
       <div class="cm-find-bar px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs shrink-0">
@@ -526,22 +630,23 @@ export function renderProCodeEditor(ctx) {
           <div onclick="toggleEdDrawer(false)" class="flex-1 bg-black/55 backdrop-blur-xs"></div>
         </div>` : ""}
 
-      <!-- Web Editor AI Assistant Modal -->
+      <!-- Web Editor Cursor Multi-File Agent Modal -->
       ${state.edAiModalOpen ? `
         <div onclick="if(event.target===this){state.edAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3">
           <div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs">
             <div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div>
-            <div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ AI Assistant (${escapeAttr(activeFile.name)})</h3><button onclick="state.edAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-            <textarea id="webAiPromptInp" rows="3" placeholder="Ask AI to write, redesign, or fix code in this file..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.edAiPrompt || "")}</textarea>
-            <div class="flex gap-2">
-              <button onclick="runWebAiPrompt()" class="ai-pill px-5 py-2.5 rounded-xl font-bold">✨ Generate / Fix</button>
+            <div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ Cursor Agent (${files.length} Files)</h3><button onclick="state.edAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+            <textarea id="webAiPromptInp" rows="3" placeholder="পুরো প্রজেক্টের জন্য নতুন ফিচার যোগ করতে বা সব বাগ ফিক্স করতে বলুন..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.edAiPrompt || "")}</textarea>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="runWebAiPrompt(null, false)" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Generate</button>
+              <button onclick="runWebAiPrompt(null, true)" class="btn-purple px-4 py-2.5 rounded-xl font-bold">🤖 Auto-Apply &amp; Run</button>
               <button onclick="state.edAiModalOpen=false; navigate('#/settings')" class="px-3.5 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ AI Key</button>
             </div>
-            ${state.edAiLoading ? `<div class="py-6 text-center"><span class="spinner"></span> Thinking...</div>` : state.edAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><pre class="whitespace-pre-wrap font-mono text-[11px] text-slate-200 max-h-60 overflow-y-auto">${escapeAttr(state.edAiResponse)}</pre>${state.edAiExtractedCode ? `<button onclick="applyWebAiCode()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to ${escapeAttr(activeFile.name)}</button>` : ""}</div>` : ""}
+            ${state.edAiLoading ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2"><div class="flex items-center gap-2 text-purple-300 font-bold"><span class="spinner"></span> Cursor AI working...</div><div id="webAiLiveStream" class="text-slate-200 leading-relaxed max-h-48 overflow-y-auto"></div></div>` : state.edAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><div class="text-slate-200 max-h-44 overflow-y-auto leading-relaxed">${formatAiMarkdownSafe(state.edAiResponse)}</div>${(state.edAiFiles || []).length ? `<div class="space-y-1">${state.edAiFiles.map((f) => `<div class="px-3 py-1.5 rounded-xl bg-[#191632] text-sky-300 font-mono text-[11px] flex justify-between"><span>${escapeAttr(f.path)}</span><span class="text-emerald-300">+${f.lines} lines</span></div>`).join("")}</div>` : ""}${(state.edAiFiles || []).length || state.edAiExtractedCode ? `<div class="grid grid-cols-2 gap-2"><button onclick="applyAllWebAiFiles(false)" class="btn-purple py-2.5 rounded-xl font-bold">⚡ Apply All</button><button onclick="applyAllWebAiFiles(true)" class="bg-emerald-600 text-white py-2.5 rounded-xl font-bold">▶ Apply &amp; Run</button></div>` : ""}</div>` : ""}
           </div>
         </div>` : ""}
 
-      <!-- Quick Live Preview + Live JS Console -->
+      <!-- Quick Live Preview + Self-Healing JS Console -->
       ${state.edQuickPreview ? `
         <div class="fixed inset-0 z-50 bg-white text-slate-900 flex flex-col">
           <div class="h-14 px-3 bg-[#17142e] text-white border-b border-[#2b264e] flex items-center justify-between gap-2 shrink-0">
@@ -550,17 +655,20 @@ export function renderProCodeEditor(ctx) {
             <div class="flex items-center gap-1.5">
               <button onclick="state.edConsoleOpen=!state.edConsoleOpen; render()" class="px-3 py-1.5 rounded-xl bg-[#27234a] text-xs font-bold flex items-center gap-1.5">
                 <span>&gt;_ Console</span>
-                <span id="liveConsoleBadge" class="px-1.5 py-0.5 rounded-full bg-violet-600 text-[10px]">${state.edConsoleLogs.length}</span>
+                <span id="liveConsoleBadge" class="px-1.5 py-0.5 rounded-full ${hasConsoleErr ? "bg-rose-600" : "bg-violet-600"} text-[10px]">${state.edConsoleLogs.length}</span>
               </button>
               <button onclick="buildWebEditorNow()" class="btn-purple px-3 py-1.5 rounded-xl text-xs font-bold">APK →</button>
             </div>
           </div>
           <iframe class="flex-1 w-full bg-white min-h-0" srcdoc="${escapeAttr(quickPreviewDoc)}"></iframe>
           ${state.edConsoleOpen ? `
-          <div class="console-panel h-48 flex flex-col shrink-0">
-            <div class="px-3 py-1.5 bg-[#17142e] flex items-center justify-between border-b border-[#2b264e]">
-              <span class="font-bold text-purple-300">Live JavaScript Console</span>
-              <button onclick="state.edConsoleLogs=[]; render()" class="text-rose-400 font-bold">Clear</button>
+          <div class="console-panel h-52 flex flex-col shrink-0">
+            <div class="px-3 py-1.5 bg-[#17142e] flex items-center justify-between border-b border-[#2b264e] gap-2">
+              <span class="font-bold text-purple-300">Live JS Console</span>
+              <div class="flex items-center gap-2">
+                <button id="liveConsoleAutoFixBtn" onclick="autoFixWebConsoleErrors()" class="${hasConsoleErr ? "" : "hidden"} ai-pill px-3 py-1 rounded-lg text-[10px] font-extrabold">${state.edConsoleFixing ? "Fixing..." : "🤖 Cursor Auto-Fix"}</button>
+                <button onclick="state.edConsoleLogs=[]; render()" class="text-rose-400 font-bold">Clear</button>
+              </div>
             </div>
             <div id="liveConsoleBody" class="flex-1 overflow-y-auto">
               ${state.edConsoleLogs.length === 0 ? `<div class="console-line text-slate-500">No console output yet...</div>` : state.edConsoleLogs.map((l) => `<div class="console-line ${l.level === "error" ? "console-err" : l.level === "warn" ? "console-warn" : "console-info"}">[${escapeAttr(l.time)}] ${escapeAttr(l.text)}</div>`).join("")}
@@ -569,6 +677,8 @@ export function renderProCodeEditor(ctx) {
         </div>` : ""}
     </div>`;
 }
+// === END: ide-editors.js — PART 1 OF 3 ===
+// === START: ide-editors.js — PART 2 OF 3 ===
 
 // ======================================================
 // 2. Multi-Language GitHub Build + Full AIDE IDE Tree Helpers
@@ -622,8 +732,6 @@ function renderFolderTreeHtml(node, prefix, expandedMap, activePath, dirtyMap = 
   }
   return html;
 }
-// === END: ide-editors.js — PART 1 OF 4 ===
-// === START: ide-editors.js — PART 2 OF 4 ===
 
 export function renderProGithubBuild(ctx) {
   const { state, ghFetch, showToast, render, navigate, confirmLogout, loginWithGithub, loadGithubRepos } = ctx;
@@ -890,7 +998,6 @@ export function renderProGithubBuild(ctx) {
               runUrl: latest.html_url,
               time: new Date().toLocaleString()
             });
-            // Fetch exact GitHub Actions logs, annotations & build-output.log
             const diag = await fetchGithubActionsDiagnostics({
               repoFull,
               runId: latest.id,
@@ -902,7 +1009,7 @@ export function renderProGithubBuild(ctx) {
             state.activeBuild.importantErrors = diag.importantErrors || [];
             state.activeBuild.annotations = diag.annotations || [];
             if (diag.steps?.length) state.activeBuild.steps = diag.steps;
-            showToast("Build Failed! Exact GitHub errors loaded.", "error");
+            showToast("Build Failed! Tap '🤖 Auto-Fix & Rebuild' to let Cursor AI fix it.", "error");
           }
           saveActiveBuild();
           if (state.route === "#/github-build" && state.ghIdeOpen) render();
@@ -1144,8 +1251,6 @@ export function renderProGithubBuild(ctx) {
       showToast(e.message, "error");
     }
   };
-// === END: ide-editors.js — PART 2 OF 4 ===
-  // === START: ide-editors.js — PART 3 OF 4 ===
 
   window.downloadBuiltApkAsset = async (apiUrl, fileName, browserUrl) => {
     try {
@@ -1312,46 +1417,192 @@ export function renderProGithubBuild(ctx) {
     }
   };
 
-  // AI Code Assistant & Error Fixer
+  // Cursor Inline Edit (⌘K) inside GitHub IDE
+  window.runGhCursorInlineEdit = async () => {
+    flushActiveCmDraft();
+    const activePath = state.ghIdeActivePath || "";
+    if (!activePath || isImageFile(activePath)) return showToast("Open a code file first!", "error");
+    const promptTxt = document.getElementById("ghInlineInp")?.value.trim();
+    if (!promptTxt) return showToast("কী পরিবর্তন করবেন লিখুন!", "error");
+    state.ghInlinePrompt = promptTxt;
+    state.ghInlineBusy = true;
+    render();
+    try {
+      const sel = window.__wevloCM?.getSelection() || "";
+      const sysPrompt = getCursorSystemPrompt({ mode: "inline" });
+      const userPrompt = `File: ${activePath}\nInstruction: ${promptTxt}\n${sel ? `Selected Snippet:\n\`\`\`\n${sel}\n\`\`\`\n` : ""}Complete Current File:\n\`\`\`\n${state.ghIdeContent || ""}\n\`\`\``;
+      const reply = await streamStudioAIChat([{ role: "user", text: userPrompt }], sysPrompt);
+      const multi = extractMultiFilesFromAi(reply);
+      const nextCode = multi[0]?.content || extractCodeBlockFromAi(reply);
+      if (!nextCode) throw new Error("AI did not return updated code.");
+      state.ghInlineBackup = state.ghIdeContent;
+      state.ghIdeContent = nextCode;
+      const k = draftKey(activePath);
+      state.ghDrafts[k] = nextCode;
+      state.ghDirtyMap[k] = true;
+      state.ghIdeDirty = true;
+      state.ghInlinePendingAccept = true;
+      showToast(`✨ Cursor Edit applied to ${activePath.split("/").pop()} — Accept or Undo!`, "success");
+    } catch (e) {
+      showToast("Inline Edit failed: " + e.message, "error");
+    }
+    state.ghInlineBusy = false;
+    render();
+  };
+
+  window.acceptGhInlineEdit = () => {
+    state.ghInlinePendingAccept = false;
+    state.ghInlineBackup = "";
+    state.ghInlineOpen = false;
+    render();
+    showToast("✓ Accepted! Tap Save or Run Build.", "success");
+  };
+
+  window.rejectGhInlineEdit = () => {
+    const activePath = state.ghIdeActivePath || "";
+    if (state.ghInlineBackup !== undefined && activePath) {
+      state.ghIdeContent = state.ghInlineBackup;
+      const k = draftKey(activePath);
+      state.ghDrafts[k] = state.ghInlineBackup;
+      if (state.ghInlineBackup === state.ghLastSavedContent) {
+        delete state.ghDirtyMap[k];
+        state.ghIdeDirty = false;
+      }
+    }
+    state.ghInlinePendingAccept = false;
+    state.ghInlineBackup = "";
+    render();
+    showToast("Reverted changes.", "info");
+  };
+
+  // Cursor Autonomous Multi-File Agent + 1-Tap Auto-Fix & Rebuild APK
   window.openAiAssistantModal = (presetPrompt = "") => {
     state.ghAiModalOpen = true;
     state.ghAiPrompt = presetPrompt || "";
     state.ghAiResponse = "";
+    state.ghAiFiles = [];
     state.ghAiExtractedCode = "";
     state.ghAiLoading = false;
     render();
   };
 
-  window.runAiStudioPrompt = async (mode = "custom") => {
+  window.runAiStudioPrompt = async (mode = "custom", autoCommitAndBuild = false) => {
     flushActiveCmDraft();
     const activePath = state.ghIdeActivePath || "";
-    const curCode = (!isImageFile(activePath) && state.ghIdeContent) ? state.ghIdeContent : "";
+    const curCode = !isImageFile(activePath) && state.ghIdeContent ? state.ghIdeContent : "";
     const inpPrompt = document.getElementById("ghAiPromptInput")?.value.trim() || state.ghAiPrompt || "";
     const ab = state.activeBuild;
+    const filesTree = (state.ghTreeFiles || []).map((f) => f.path);
+    const branch = state.ghBranch || "main";
+
     let finalPrompt = inpPrompt;
     if (mode === "fix_build") {
       const errSummary = ab?.errorSummary || "";
       const compErrs = (ab?.compilerErrors || []).map((e) => `${e.file}:${e.line} — ${e.message}`).join("\n");
       const impErrs = (ab?.importantErrors || []).join("\n");
       const rawTail = (ab?.rawLogText || "").slice(-3500);
-      finalPrompt = `Fix this GitHub Actions build error.\nSummary: ${errSummary}\nParsed Errors:\n${compErrs}\nKey Error Lines:\n${impErrs}\nBuild Log Tail:\n${rawTail}\n\nCurrent open file (${activePath}):\n\`\`\`\n${curCode.slice(0, 6000)}\n\`\`\``;
-    } else if (curCode && !finalPrompt.includes("```")) {
-      finalPrompt = `File: ${activePath}\nRequest: ${finalPrompt || "Review and improve this code."}\n\nCode:\n\`\`\`\n${curCode.slice(0, 6000)}\n\`\`\``;
+      finalPrompt = `Analyze this failed GitHub Actions Android/Flutter/Python build and output COMPLETE fixed files using ===FILE: path=== ... ===END_FILE=== so the build succeeds.\nSummary: ${errSummary}\nParsed Errors:\n${compErrs}\nKey Error Lines:\n${impErrs}\nBuild Log Tail:\n${rawTail}`;
+    } else if (!finalPrompt) {
+      return showToast("Enter a prompt for Cursor AI!", "error");
     }
-    if (!finalPrompt) return showToast("Enter a prompt for AI!", "error");
+
     state.ghAiPrompt = inpPrompt;
     state.ghAiLoading = true;
     state.ghAiResponse = "";
+    state.ghAiFiles = [];
     render();
+
     try {
-      const reply = await callStudioAI(finalPrompt);
-      state.ghAiResponse = reply;
-      state.ghAiExtractedCode = extractCodeBlockFromAi(reply);
+      // Gather relevant repo files for full Cursor context
+      const contextFiles = [];
+      if (activePath && curCode) {
+        contextFiles.push(`===FILE: ${activePath}===\n${curCode.slice(0, 5000)}\n===END_FILE===`);
+      }
+      const errPaths = (ab?.compilerErrors || []).map((e) => e.file).filter((p) => p && filesTree.some((t) => t.endsWith(p)));
+      const keyPaths = Array.from(
+        new Set([
+          ...errPaths.map((ep) => filesTree.find((t) => t.endsWith(ep))),
+          "app/build.gradle",
+          "app/src/main/AndroidManifest.xml",
+          "pubspec.yaml",
+          "lib/main.dart",
+          ".github/workflows/wevlo-build.yml"
+        ])
+      )
+        .filter((p) => p && p !== activePath && filesTree.includes(p))
+        .slice(0, 4);
+
+      for (const p of keyPaths) {
+        try {
+          const res = await ghFetch(`/repos/${state.selectedGhRepo}/contents/${p}?ref=${encodeURIComponent(branch)}`);
+          contextFiles.push(`===FILE: ${p}===\n${fromBase64Utf8(res.content || "").slice(0, 3200)}\n===END_FILE===`);
+        } catch {}
+      }
+
+      const sysPrompt = getCursorSystemPrompt({
+        mode: "builder",
+        fileContext: `REPO: ${state.selectedGhRepo} (branch: ${branch})\nFILES (${filesTree.length}):\n${filesTree.slice(0, 70).join("\n")}\n\n${contextFiles.join("\n\n")}`
+      });
+
+      const reply = await streamStudioAIChat([{ role: "user", text: finalPrompt }], sysPrompt, (_d, full) => {
+        const el = document.getElementById("ghAiLiveStream");
+        if (el) el.innerHTML = formatAiMarkdownSafe(parseAiAgentResponse(full).summaryText || "Analyzing & writing fix...");
+      });
+
+      const parsed = parseAiAgentResponse(reply);
+      state.ghAiResponse = parsed.summaryText || reply;
+      state.ghAiFiles = parsed.files;
+      state.ghAiExtractedCode = parsed.files[0]?.content || extractCodeBlockFromAi(reply);
+
+      if (autoCommitAndBuild && parsed.files.length > 0) {
+        await window.applyAllGhAiFiles(true);
+        return;
+      }
     } catch (err) {
       state.ghAiResponse = "Error: " + err.message;
     }
     state.ghAiLoading = false;
     render();
+  };
+
+  window.applyAllGhAiFiles = async (autoBuildAfter = false) => {
+    const aiFiles = state.ghAiFiles || [];
+    const branch = state.ghBranch || "main";
+    if (!aiFiles.length) {
+      if (state.ghAiExtractedCode && state.ghIdeActivePath && !isImageFile(state.ghIdeActivePath)) {
+        window.applyAiCodeToEditor();
+      }
+      return;
+    }
+    try {
+      for (let i = 0; i < aiFiles.length; i++) {
+        const f = aiFiles[i];
+        showToast(`Pushing fix (${i + 1}/${aiFiles.length}): ${f.path}`, "info");
+        await ghPutFileSafe(state.selectedGhRepo, f.path, f.content, `Cursor AI: Update ${f.path}`, branch);
+        const k = draftKey(f.path);
+        delete state.ghDrafts[k];
+        delete state.ghDirtyMap[k];
+        if (state.ghIdeActivePath === f.path) {
+          state.ghIdeContent = f.content;
+          state.ghLastSavedContent = f.content;
+          state.ghIdeDirty = false;
+        }
+      }
+      state.ghAiModalOpen = false;
+      state.ghAiLoading = false;
+      await window.refreshGhTree();
+      showToast(`✓ Applied & pushed ${aiFiles.length} file(s) to GitHub!`, "success");
+      if (autoBuildAfter) {
+        await window.startPersistentIdeBuild();
+      }
+    } catch (e) {
+      showToast("Push failed: " + e.message, "error");
+    }
+  };
+
+  window.autoFixFailedBuildAndRebuild = async () => {
+    window.openAiAssistantModal("Fixing failed build...");
+    await window.runAiStudioPrompt("fix_build", true);
   };
 
   window.applyAiCodeToEditor = () => {
@@ -1605,6 +1856,8 @@ export function renderProGithubBuild(ctx) {
       render();
     }
   };
+// === END: ide-editors.js — PART 2 OF 3 ===
+  // === START: ide-editors.js — PART 3 OF 4 ===
 
   window.setupMissingFilesForLang = async (fw) => {
     if (!state.selectedGhRepo) return;
@@ -2232,8 +2485,6 @@ export function renderProGithubBuild(ctx) {
     state.ghIdeOpen = false;
     render();
   };
-// === END: ide-editors.js — PART 3 OF 4 ===
-  // === START: ide-editors.js — PART 4 OF 4 ===
 
   function renderSmartImportModalHtml() {
     if (!state.ghImportModalOpen || !state.ghPendingImport || !state.ghImportCfg) return "";
@@ -2306,6 +2557,8 @@ export function renderProGithubBuild(ctx) {
         </div>
       </div>`;
   }
+// === END: ide-editors.js — PART 3 OF 4 ===
+  // === START: ide-editors.js — PART 4 OF 4 ===
 
   // ======================================================
   // STEP 3: Full-Screen Pro Mobile Multi-Language AIDE IDE
@@ -2377,7 +2630,6 @@ export function renderProGithubBuild(ctx) {
       });
     }
 
-    // Filter full GitHub console log if "Errors Only" toggle is active
     const rawLogLines = (ab?.rawLogText || "").split("\n");
     const displayedLogText = state.ghLogErrorsOnly
       ? rawLogLines.filter((l) => /(error|failure|fatal|exception|execution failed|missing|could not|unable|##\[error\]|npm err)/i.test(l)).join("\n") || "No matching error lines found — switch to Full Log."
@@ -2391,13 +2643,14 @@ export function renderProGithubBuild(ctx) {
             <button onclick="exitGhIdeView()" title="Back to Repo List" class="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
             <button onclick="state.ghNavMenuOpen=!state.ghNavMenuOpen; render()" class="px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-purple-200 shrink-0 active:scale-95">⇄ Menu</button>
             <div class="min-w-0 pl-1">
-              <p class="font-extrabold text-sm truncate max-w-[90px] sm:max-w-[170px]">${escapeAttr(repoName)}</p>
+              <p class="font-extrabold text-sm truncate max-w-[80px] sm:max-w-[160px]">${escapeAttr(repoName)}</p>
               <button onclick="openBranchModal()" class="text-[10px] text-purple-300 font-bold truncate hover:underline">${fwInfo.badge} • ⎇ ${escapeAttr(state.ghBranch || "main")} ▾</button>
             </div>
           </div>
-          <div class="flex items-center gap-1.5 shrink-0">
-            <button onclick="openAiAssistantModal()" title="AI Assistant" class="ai-pill px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0">✨ AI</button>
-            ${activeFw === "java" || activeFw === "kotlin" ? `<button onclick="openLibraryManager()" class="hidden sm:inline-block px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-emerald-300 active:scale-95">Libs</button><button onclick="state.ghWizardOpen=true; render()" class="px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-purple-300 active:scale-95">+Act</button>` : ""}
+          <div class="flex items-center gap-1 shrink-0">
+            <button onclick="state.ghInlineOpen=!state.ghInlineOpen; if(state.ghInlineOpen && state.ghMobileTab!=='editor') switchGhIdeTab('editor'); else render()" title="Cursor Inline Edit" class="px-2 py-1.5 rounded-xl text-[10px] font-extrabold shrink-0 ${state.ghInlineOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-sky-300"}">⌘K</button>
+            <button onclick="openAiAssistantModal()" title="Cursor Multi-File Agent" class="ai-pill px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold shrink-0">✨ Agent</button>
+            ${activeFw === "java" || activeFw === "kotlin" ? `<button onclick="openLibraryManager()" class="hidden sm:inline-block px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-emerald-300 active:scale-95">Libs</button><button onclick="state.ghWizardOpen=true; render()" class="hidden sm:inline-block px-2.5 py-1.5 rounded-xl bg-[#27234a] text-[11px] font-bold text-purple-300 active:scale-95">+Act</button>` : ""}
             <button onclick="saveGhToolbarBtn()" title="Push Changes to GitHub" class="relative p-2.5 rounded-xl bg-[#27234a]/70 hover:bg-white/10 active:scale-95">
               <i data-lucide="save" class="w-4 h-4 text-slate-200"></i>
               <span id="saveDirtyDot" class="${dirtyCount > 0 || state.ghIdeDirty ? "" : "hidden"} absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-extrabold flex items-center justify-center">${dirtyCount > 1 ? dirtyCount : ""}</span>
@@ -2411,9 +2664,10 @@ export function renderProGithubBuild(ctx) {
             <button onclick="state.ghNavMenuOpen=false; openPermsAdmobModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-amber-300">🛡 Permissions &amp; AdMob</button>
             <button onclick="state.ghNavMenuOpen=false; openCommitHistoryModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-sky-300">⏱ Commit History &amp; Rollback</button>
             <button onclick="state.ghNavMenuOpen=false; openBranchModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-purple-300">⎇ Branches (${escapeAttr(state.ghBranch || "main")})</button>
-            ${activeFw === "java" || activeFw === "kotlin" ? `<button onclick="state.ghNavMenuOpen=false; openLibraryManager()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">📦 Gradle Libraries</button>` : ""}
+            ${activeFw === "java" || activeFw === "kotlin" ? `<button onclick="state.ghNavMenuOpen=false; openLibraryManager()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">📦 Gradle Libraries</button><button onclick="state.ghNavMenuOpen=false; state.ghWizardOpen=true; render()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">⚡ New Activity Wizard</button>` : ""}
             <div class="border-t border-[#342f61] my-1"></div>
             <button onclick="switchPageFromIde('#/')" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">🏠 Dashboard</button>
+            <button onclick="switchPageFromIde('#/ai')" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-purple-300">✨ Cursor AI Studio</button>
             <button onclick="switchPageFromIde('#/builds')" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">📦 Build History</button>
             <button onclick="switchPageFromIde('#/projects')" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">📁 My Projects</button>
             <button onclick="switchPageFromIde('#/editor')" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10">💻 Web Editor</button>
@@ -2480,6 +2734,14 @@ export function renderProGithubBuild(ctx) {
                 <button onclick="cmToolbarAct('copy')" class="px-2 py-1.5 rounded-lg bg-[#27234a] text-[10px] font-bold text-slate-200">Copy</button>
               </div>`}
             </div>
+
+            ${state.ghInlineOpen && !activeIsImg ? `
+            <div class="bg-[#1b1836] border-b border-violet-500/40 px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+              <input id="ghInlineInp" value="${escapeAttr(state.ghInlinePrompt || "")}" onkeydown="if(event.key==='Enter') runGhCursorInlineEdit()" placeholder="Cursor Edit: কী পরিবর্তন করবেন লিখুন..." class="bg-[#100e20] border border-violet-500/50 rounded-xl px-3 py-2 text-white flex-1 min-w-[150px]" />
+              <button onclick="runGhCursorInlineEdit()" ${state.ghInlineBusy ? "disabled" : ""} class="ai-pill px-3.5 py-2 rounded-xl font-bold shrink-0">${state.ghInlineBusy ? "Editing..." : "✨ Apply"}</button>
+              ${state.ghInlinePendingAccept ? `<button onclick="acceptGhInlineEdit()" class="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">✓ Accept</button><button onclick="rejectGhInlineEdit()" class="px-3 py-2 rounded-xl bg-rose-600/80 text-white font-bold">↺ Undo</button>` : ""}
+            </div>` : ""}
+
             ${state.ghFindOpen && !activeIsImg ? `
             <div class="cm-find-bar px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs shrink-0">
               <input id="ghFindInput" placeholder="Find..." class="bg-[#121024] border border-[#342f61] rounded-lg px-2.5 py-1.5 text-white flex-1 min-w-[95px]" />
@@ -2488,6 +2750,7 @@ export function renderProGithubBuild(ctx) {
               <button onclick="ghReplaceOne()" class="px-2.5 py-1.5 rounded-lg bg-violet-600 font-bold">Repl</button>
               <button onclick="ghReplaceAll()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/30 text-emerald-300 font-bold">All</button>
             </div>` : ""}
+
             ${!activePath
               ? `<div class="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-slate-400 gap-3"><p>No file selected.</p><button onclick="switchGhIdeTab('files')" class="btn-purple px-5 py-2.5 rounded-2xl font-bold">Open Files Tab</button></div>`
               : state.ghIdeFileLoading
@@ -2589,15 +2852,13 @@ export function renderProGithubBuild(ctx) {
                 </div>
               </div>
               <div class="w-full h-2.5 bg-[#121024] rounded-full overflow-hidden"><div class="h-full bg-purple-600 transition-all" style="width:${ab.progress}%"></div></div>
-              ${ab.errorSummary ? `<div class="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold flex flex-col gap-2"><span>${escapeAttr(ab.errorSummary)}</span><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build')" class="ai-pill py-2 px-4 rounded-xl text-xs font-extrabold self-start">✨ Fix Error with AI</button></div>` : ""}
+              ${ab.errorSummary || ab.status === "failed" ? `<div class="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold flex flex-col gap-2.5"><span>${escapeAttr(ab.errorSummary || "Build failed — see logs below.")}</span><div class="flex flex-wrap gap-2"><button onclick="autoFixFailedBuildAndRebuild()" class="ai-pill py-2.5 px-4 rounded-xl text-xs font-extrabold">🤖 Cursor Auto-Fix &amp; Rebuild APK</button><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build', false)" class="px-3.5 py-2.5 rounded-xl bg-[#27234a] text-purple-200 text-xs font-bold">🔍 Explain &amp; Review Fix</button></div></div>` : ""}
               ${ab.apkUrl ? `<div class="flex gap-2"><button data-api="${escapeAttr(ab.apkApiUrl)}" data-name="${escapeAttr(ab.apkName)}" data-url="${escapeAttr(ab.apkUrl)}" onclick="downloadBuiltApkAsset(this.dataset.api, this.dataset.name, this.dataset.url)" class="flex-1 btn-purple py-3.5 rounded-2xl font-extrabold text-sm">⬇ Download ${escapeAttr(ab.apkName)} (${escapeAttr(ab.apkSize)})</button><button onclick="shareIdeApkQr()" class="px-4 py-3.5 rounded-2xl bg-[#27234a] text-purple-200 font-bold shrink-0">QR</button></div>` : ""}
               ${ab.artifactApiUrl ? `<button data-api="${escapeAttr(ab.artifactApiUrl)}" data-name="${escapeAttr(ab.artifactName)}" data-url="${escapeAttr(ab.runUrl || "")}" onclick="downloadArtifactApk(this.dataset.api, this.dataset.name, this.dataset.url)" class="w-full py-3 rounded-2xl font-bold bg-emerald-600 text-white">⬇ Download APK from Artifact (${escapeAttr(ab.artifactName)} • ${escapeAttr(ab.artifactSize)})</button>` : ""}
               ${ab.status === "success" && !ab.apkUrl && !ab.artifactApiUrl ? `<div class="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 space-y-2"><p class="font-bold">Build succeeded, but no APK Release or Artifact was found.</p><div class="flex flex-wrap gap-2"><button onclick="refreshBuildOutputs()" class="px-3.5 py-2 rounded-xl bg-[#27234a] font-bold text-sky-300">🔄 Refresh</button><button onclick="repairWorkflowAndRebuild()" class="btn-purple px-3.5 py-2 rounded-xl font-bold">🔧 Update wevlo-build.yml &amp; Rebuild</button></div></div>` : ""}
 
-              <!-- Exact Compiler Errors & Annotations (Tap to Jump) -->
               ${(ab.compilerErrors || []).length ? `<div class="space-y-1.5 pt-2 border-t border-[#2b264e]"><p class="font-bold text-rose-300">Exact GitHub Errors &amp; Annotations (Tap to Jump):</p>${ab.compilerErrors.map((e) => `<button data-file="${escapeAttr(e.file)}" data-line="${e.line}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="w-full text-left p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 font-mono text-[11px]"><b>${escapeAttr(e.file)}:${e.line}</b> — ${escapeAttr(e.message)}</button>`).join("")}</div>` : ""}
 
-              <!-- Exact GitHub Actions Terminal Console inside Website -->
               ${ab.rawLogText ? `
               <div class="pt-2 border-t border-[#2b264e] space-y-2">
                 <div class="flex items-center justify-between gap-2">
@@ -2611,7 +2872,7 @@ export function renderProGithubBuild(ctx) {
               ${ab.runUrl ? `<a href="${escapeAttr(ab.runUrl)}" target="_blank" class="inline-block text-purple-400 underline font-bold">Open on GitHub.com ↗</a>` : ""}
             </div>`}</div>` : ""}
             ${state.ghOutputSubTab === "logcat" ? `<div class="flex-1 flex flex-col min-h-0 p-3 space-y-2 text-xs"><div class="flex justify-between items-center"><span class="font-bold text-slate-400">Live Logcat</span><div class="flex gap-2"><button onclick="exportLogcatTxt()" class="px-3 py-1.5 rounded-xl bg-[#231f42] font-bold">Export .txt</button><button onclick="state.ghLogcat=[]; localStorage.removeItem('wevlo_logcat'); render()" class="px-3 py-1.5 rounded-xl bg-[#231f42] text-rose-400 font-bold">Clear</button></div></div><div class="flex-1 overflow-y-auto bg-[#0d0c18] border border-[#252142] rounded-2xl p-3 font-mono text-[11px] space-y-1">${state.ghLogcat.length === 0 ? `<p class="text-slate-500">No events yet.</p>` : state.ghLogcat.map((l) => `<div class="${l.level === "E" ? "text-rose-400" : l.level === "W" ? "text-amber-300" : "text-emerald-300"}">[${escapeAttr(l.time)}] ${escapeAttr(l.level)}/${escapeAttr(l.tag)}: ${escapeAttr(l.msg)}</div>`).join("")}</div></div>` : ""}
-            ${state.ghOutputSubTab === "problems" ? `<div class="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">${issues.length === 0 ? `<p class="text-emerald-400 font-bold">✓ No problems found for ${fwInfo.name}.</p>` : `<div class="flex justify-end"><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build')" class="ai-pill px-4 py-2 rounded-xl font-bold">✨ Ask AI to Fix Errors</button></div>` + issues.map((p, idx) => `<div class="p-3.5 rounded-2xl border ${p.severity === "error" ? "bg-rose-500/10 border-rose-500/40" : "bg-amber-500/10 border-amber-500/40"} space-y-2"><div class="flex justify-between items-center"><b class="text-rose-300">${escapeAttr(p.file)}:${p.line || 1}</b><span class="uppercase text-[10px] font-extrabold">${escapeAttr(p.severity)}</span></div><p class="text-slate-200">${escapeAttr(p.message)}</p><div class="flex gap-2">${p.fixPath ? `<button onclick="autoFixProblem(${idx})" class="btn-purple px-4 py-2 rounded-xl text-[11px] font-bold">⚡ Auto-Fix</button>` : `<button data-file="${escapeAttr(p.file)}" data-line="${p.line || 1}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="bg-[#27234a] px-4 py-2 rounded-xl text-[11px] font-bold text-purple-200">Go to Line →</button>`}</div></div>`).join("")}</div>` : ""}
+            ${state.ghOutputSubTab === "problems" ? `<div class="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">${issues.length === 0 ? `<p class="text-emerald-400 font-bold">✓ No problems found for ${fwInfo.name}.</p>` : `<div class="flex flex-wrap justify-end gap-2"><button onclick="autoFixFailedBuildAndRebuild()" class="ai-pill px-4 py-2 rounded-xl font-bold">🤖 Auto-Fix &amp; Rebuild</button><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build', false)" class="px-3.5 py-2 rounded-xl bg-[#27234a] text-purple-200 font-bold">✨ Review Fix</button></div>` + issues.map((p, idx) => `<div class="p-3.5 rounded-2xl border ${p.severity === "error" ? "bg-rose-500/10 border-rose-500/40" : "bg-amber-500/10 border-amber-500/40"} space-y-2"><div class="flex justify-between items-center"><b class="text-rose-300">${escapeAttr(p.file)}:${p.line || 1}</b><span class="uppercase text-[10px] font-extrabold">${escapeAttr(p.severity)}</span></div><p class="text-slate-200">${escapeAttr(p.message)}</p><div class="flex gap-2">${p.fixPath ? `<button onclick="autoFixProblem(${idx})" class="btn-purple px-4 py-2 rounded-xl text-[11px] font-bold">⚡ Auto-Fix</button>` : `<button data-file="${escapeAttr(p.file)}" data-line="${p.line || 1}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="bg-[#27234a] px-4 py-2 rounded-xl text-[11px] font-bold text-purple-200">Go to Line →</button>`}</div></div>`).join("")}</div>` : ""}
           </div>` : ""}
         </div>
 
@@ -2628,7 +2889,7 @@ export function renderProGithubBuild(ctx) {
 
         ${state.ghIconModalOpen ? `<div onclick="if(event.target===this){state.ghIconModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3.5 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">🎨 App Icon &amp; Splash Studio</h3><button onclick="state.ghIconModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><p class="text-slate-300">১টি PNG/JPG লোগো সিলেক্ট করুন — সব <code>mipmap-*</code> সাইজের <code>ic_launcher.png</code> ও Splash তৈরি হয়ে GitHub-এ পুশ হবে।</p><label class="block w-full py-3.5 px-4 rounded-2xl border-2 border-dashed border-violet-500/50 text-center font-bold cursor-pointer bg-[#121024]">${state.iconStudioCfg?.previewUrl ? `<img src="${state.iconStudioCfg.previewUrl}" class="w-20 h-20 mx-auto rounded-2xl object-cover mb-2" style="background:${escapeAttr(state.iconStudioCfg.bgColor || "#ffffff")};padding:${Number(state.iconStudioCfg.paddingPct || 0)}px"/><span>Change Logo Image</span>` : "📷 Tap to Choose Logo (PNG/JPG)"}<input type="file" accept="image/*" class="hidden" onchange="onIconStudioFilePicked(event)" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="font-bold text-slate-300">Background Color</label><input type="color" value="${escapeAttr(state.iconStudioCfg?.bgColor || "#ffffff")}" onchange="state.iconStudioCfg.bgColor=this.value; render()" class="w-full h-11 mt-1 rounded-xl bg-[#121024] border border-[#342f61] p-1" /></div><div><label class="font-bold text-slate-300">Padding (${state.iconStudioCfg?.paddingPct ?? 8}%)</label><input type="range" min="0" max="25" value="${state.iconStudioCfg?.paddingPct ?? 8}" oninput="state.iconStudioCfg.paddingPct=this.value; render()" class="w-full mt-3 accent-violet-500" /></div></div><label class="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" ${state.iconStudioCfg?.includeSplash !== false ? "checked" : ""} onchange="state.iconStudioCfg.includeSplash=this.checked" class="accent-violet-500 w-4 h-4" /><span>Also generate Splash Logo &amp; XML</span></label><button onclick="uploadGeneratedIconPack()" class="w-full btn-purple py-3.5 rounded-2xl font-extrabold text-sm">🚀 Generate &amp; Push to GitHub</button></div></div>` : ""}
 
-        ${state.ghAiModalOpen ? `<div onclick="if(event.target===this){state.ghAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ AI Code Assistant &amp; Error Fixer</h3><button onclick="state.ghAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><textarea id="ghAiPromptInput" rows="3" placeholder="Ask AI to write a feature, explain, or fix this file..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.ghAiPrompt || "")}</textarea><div class="flex flex-wrap gap-2"><button onclick="runAiStudioPrompt('custom')" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Ask AI</button>${ab?.errorSummary || ab?.rawLogText || (ab?.compilerErrors || []).length ? `<button onclick="runAiStudioPrompt('fix_build')" class="px-4 py-2.5 rounded-xl bg-rose-500/25 border border-rose-500/40 text-rose-200 font-bold">🛠 Fix Last Build Error</button>` : ""}<button onclick="state.ghAiModalOpen=false; switchPageFromIde('#/settings')" class="px-3 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ API Key</button></div>${state.ghAiLoading ? `<div class="py-6 text-center"><span class="spinner"></span> Thinking...</div>` : state.ghAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><pre class="whitespace-pre-wrap font-mono text-[11px] text-slate-200 max-h-60 overflow-y-auto">${escapeAttr(state.ghAiResponse)}</pre>${state.ghAiExtractedCode ? `<button onclick="applyAiCodeToEditor()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to Active Editor File</button>` : ""}</div>` : ""}</div></div>` : ""}
+        ${state.ghAiModalOpen ? `<div onclick="if(event.target===this){state.ghAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ Cursor Multi-File Agent</h3><button onclick="state.ghAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><textarea id="ghAiPromptInput" rows="3" placeholder="পুরো প্রজেক্টে নতুন স্ক্রিন, ফিচার বা বাগ ফিক্স করতে লিখুন..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.ghAiPrompt || "")}</textarea><div class="flex flex-wrap gap-2"><button onclick="runAiStudioPrompt('custom', false)" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Generate</button><button onclick="runAiStudioPrompt('custom', true)" class="btn-purple px-4 py-2.5 rounded-xl font-bold">🤖 Auto-Push &amp; Build</button>${ab?.errorSummary || ab?.rawLogText || (ab?.compilerErrors || []).length ? `<button onclick="runAiStudioPrompt('fix_build', true)" class="px-4 py-2.5 rounded-xl bg-rose-500/25 border border-rose-500/40 text-rose-200 font-bold">🛠 Fix &amp; Rebuild</button>` : ""}<button onclick="state.ghAiModalOpen=false; switchPageFromIde('#/settings')" class="px-3 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ API Key</button></div>${state.ghAiLoading ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2"><div class="flex items-center gap-2 text-purple-300 font-bold"><span class="spinner"></span> Cursor AI working...</div><div id="ghAiLiveStream" class="text-slate-200 leading-relaxed max-h-48 overflow-y-auto"></div></div>` : state.ghAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><div class="text-slate-200 max-h-44 overflow-y-auto leading-relaxed">${formatAiMarkdownSafe(state.ghAiResponse)}</div>${(state.ghAiFiles || []).length ? `<div class="space-y-1">${state.ghAiFiles.map((f) => `<div class="px-3 py-1.5 rounded-xl bg-[#191632] text-sky-300 font-mono text-[11px] flex justify-between"><span>${escapeAttr(f.path)}</span><span class="text-emerald-300">+${f.lines} lines</span></div>`).join("")}</div>` : ""}${(state.ghAiFiles || []).length ? `<div class="grid grid-cols-2 gap-2"><button onclick="applyAllGhAiFiles(false)" class="btn-purple py-2.5 rounded-xl font-bold">⚡ Push All (${state.ghAiFiles.length})</button><button onclick="applyAllGhAiFiles(true)" class="bg-emerald-600 text-white py-2.5 rounded-xl font-bold">🚀 Push &amp; Build APK</button></div>` : state.ghAiExtractedCode ? `<button onclick="applyAiCodeToEditor()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to Active Editor File</button>` : ""}</div>` : ""}</div></div>` : ""}
 
         ${state.ghPermsModalOpen ? `<div onclick="if(event.target===this){state.ghPermsModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">🛡 Permissions &amp; AdMob</h3><button onclick="state.ghPermsModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><div class="space-y-1.5">${ANDROID_PERMISSIONS.map((p) => `<label class="flex items-center justify-between p-3 rounded-2xl bg-[#121024] border border-[#2c2754] cursor-pointer"><div><b>${p.label}</b><p class="text-[10px] text-slate-400">${p.desc}</p></div><input type="checkbox" ${state.ghPermsSelection?.[p.id] ? "checked" : ""} onchange="state.ghPermsSelection['${p.id}']=this.checked" class="accent-violet-500 w-4 h-4" /></label>`).join("")}</div><div><label class="font-bold text-slate-300">Google AdMob App ID (Optional)</label><input id="ghAdmobIdInp" placeholder="ca-app-pub-3940256099942544~3347511713" class="studio-input w-full mt-1 bg-[#121024] border border-[#3b3569] rounded-2xl px-3.5 py-2 text-white font-mono" /></div><button onclick="applyPermsAndAdmobToRepo()" class="w-full btn-purple py-3.5 rounded-2xl font-bold">✅ Apply to Manifest &amp; Gradle</button></div></div>` : ""}
 
