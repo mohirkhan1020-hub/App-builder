@@ -35,7 +35,9 @@ import {
   openQrShareModal,
   generateAndroidIconPackFromImage,
   callStudioAI,
-  extractCodeBlockFromAi
+  extractCodeBlockFromAi,
+  stripAnsiCodes,
+  extractImportantErrorLines
 } from "./studio-tools.js";
 
 // ======================================================
@@ -146,6 +148,94 @@ function sanitizeRepoName(raw) {
   );
 }
 
+// ======================================================
+// Exact GitHub Actions Log & Annotations Diagnostics Fetcher
+// ======================================================
+export async function fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, githubToken }) {
+  const result = { steps: [], annotations: [], rawLogText: "", compilerErrors: [], importantErrors: [] };
+  if (!repoFull || !runId || !githubToken) return result;
+
+  try {
+    const jobsRes = await ghFetch(`/repos/${repoFull}/actions/runs/${runId}/jobs`);
+    const jobs = jobsRes.jobs || [];
+    if (jobs[0]?.steps) {
+      result.steps = jobs[0].steps.map((s) => ({ name: s.name, status: s.status, conclusion: s.conclusion }));
+    }
+
+    // 1. Fetch official GitHub Check-Run Annotations (Exact file, line & error message)
+    for (const j of jobs.slice(0, 3)) {
+      try {
+        const annList = await ghFetch(`/repos/${repoFull}/check-runs/${j.id}/annotations`);
+        if (Array.isArray(annList)) {
+          annList.forEach((a) => {
+            result.annotations.push({
+              file: a.path || "Workflow",
+              line: a.start_line || 1,
+              severity: a.annotation_level === "failure" ? "error" : a.annotation_level || "error",
+              message: (a.title ? `${a.title}: ` : "") + (a.message || "")
+            });
+          });
+        }
+      } catch {}
+    }
+
+    // 2. Try native GitHub Actions job logs endpoint (if redirect CORS allows)
+    if (jobs[0]?.id) {
+      try {
+        const res = await fetch(`https://api.github.com/repos/${repoFull}/actions/jobs/${jobs[0].id}/logs`, {
+          headers: { Authorization: "Bearer " + githubToken, Accept: "application/vnd.github+json" }
+        });
+        if (res.ok) {
+          const txt = await res.text();
+          if (txt && txt.length > 20) result.rawLogText = stripAnsiCodes(txt);
+        }
+      } catch {}
+    }
+  } catch {}
+
+  // 3. Try build-logs artifact ZIP (uploaded by workflow even if release failed)
+  if (!result.rawLogText) {
+    try {
+      const artRes = await ghFetch(`/repos/${repoFull}/actions/runs/${runId}/artifacts`);
+      const logArt = (artRes.artifacts || []).find((a) => !a.expired && a.name === "build-logs");
+      if (logArt) {
+        const res = await fetch(logArt.archive_download_url, {
+          headers: { Authorization: "Bearer " + githubToken, Accept: "application/vnd.github+json" }
+        });
+        if (res.ok) {
+          const JSZip = await ensureJSZip();
+          const zip = await JSZip.loadAsync(await res.blob());
+          const entry = Object.values(zip.files).find((f) => !f.dir);
+          if (entry) result.rawLogText = stripAnsiCodes(await entry.async("text"));
+        }
+      }
+    } catch {}
+  }
+
+  // 4. Fallback/merge with log-latest release asset (build-output.log)
+  if (!result.rawLogText) {
+    try {
+      const logAsset = (await ghFetch(`/repos/${repoFull}/releases/tags/log-latest`)).assets?.find((a) => a.name === "build-output.log");
+      if (logAsset) {
+        const logTxt = await (await fetch(logAsset.url, { headers: { Authorization: "Bearer " + githubToken, Accept: "application/octet-stream" }, cache: "no-store" })).text();
+        if (logTxt) result.rawLogText = stripAnsiCodes(logTxt);
+      }
+    } catch {}
+  }
+
+  // Build synthetic log summary from annotations/steps if raw text is still unavailable
+  if (!result.rawLogText && (result.annotations.length || result.steps.length)) {
+    const failedSteps = result.steps.filter((s) => s.conclusion === "failure").map((s) => `FAILED STEP: ${s.name}`);
+    const annLines = result.annotations.map((a) => `[${a.severity.toUpperCase()}] ${a.file}:${a.line} — ${a.message}`);
+    result.rawLogText = [...failedSteps, ...annLines].join("\n");
+  }
+
+  const parsed = extractCompilerErrors(result.rawLogText || "");
+  result.compilerErrors = [...result.annotations, ...parsed].slice(0, 30);
+  result.importantErrors = extractImportantErrorLines(result.rawLogText || "");
+  return result;
+}
+
 export function buildConsoleInjectedHtml(htmlBody = "", cssBody = "", jsBody = "") {
   const bridge = `<script>
 (function(){
@@ -174,7 +264,7 @@ export function buildConsoleInjectedHtml(htmlBody = "", cssBody = "", jsBody = "
 }
 
 // ======================================================
-// 1. Full-Screen Pro Mobile Web Code Editor (With Find/Replace + Format + Live JS Console)
+// 1. Full-Screen Pro Mobile Web Code Editor (With AI + Single/All ZIP Export + Find/Replace + Live Console)
 // ======================================================
 export function renderProCodeEditor(ctx) {
   const { state, saveProjects, navigate, showToast, render } = ctx;
@@ -277,6 +367,10 @@ export function renderProCodeEditor(ctx) {
     a.download = `${proj.name.replace(/\s+/g, "-").toLowerCase()}.html`;
     a.click();
   };
+  window.exportEdProjectZip = (includeAndroid = false) => {
+    flushWebEditorBuffer();
+    if (window.exportFullAndroidZip) window.exportFullAndroidZip(proj.id, includeAndroid);
+  };
   window.deleteEdFile = (name) => {
     if (files.length <= 1) return showToast("At least 1 file is required!", "error");
     proj.files = files.filter((f) => f.name !== name);
@@ -292,11 +386,41 @@ export function renderProCodeEditor(ctx) {
     cm.focus();
   };
 
+  // Web Editor AI Assistant
+  window.runWebAiPrompt = async () => {
+    flushWebEditorBuffer();
+    const promptTxt = document.getElementById("webAiPromptInp")?.value.trim();
+    if (!promptTxt) return showToast("Enter a prompt for AI!", "error");
+    state.edAiPrompt = promptTxt;
+    state.edAiLoading = true;
+    state.edAiResponse = "";
+    render();
+    try {
+      const fullPrompt = `Project: ${proj.name}\nActive File: ${activeFile.name}\nRequest: ${promptTxt}\n\nCurrent file code:\n\`\`\`\n${(activeFile.content || "").slice(0, 6000)}\n\`\`\``;
+      const reply = await callStudioAI(fullPrompt);
+      state.edAiResponse = reply;
+      state.edAiExtractedCode = extractCodeBlockFromAi(reply);
+    } catch (err) {
+      state.edAiResponse = "Error: " + err.message;
+    }
+    state.edAiLoading = false;
+    render();
+  };
+  window.applyWebAiCode = () => {
+    if (!state.edAiExtractedCode) return;
+    activeFile.content = state.edAiExtractedCode;
+    syncProjectPreviewData(proj);
+    saveProjects();
+    state.edAiModalOpen = false;
+    render();
+    showToast(`✓ AI code applied to ${activeFile.name}!`, "success");
+  };
+
   syncProjectPreviewData(proj);
   const quickPreviewDoc = buildConsoleInjectedHtml(proj.html || "", proj.css || "", proj.js || "");
 
   requestAnimationFrame(() => {
-    if (!state.edQuickPreview && !state.edDrawerOpen) {
+    if (!state.edQuickPreview && !state.edDrawerOpen && !state.edAiModalOpen) {
       mountCodeMirror({
         hostId: "proCmHost",
         value: activeFile.content || "",
@@ -317,18 +441,19 @@ export function renderProCodeEditor(ctx) {
   return `
     <div class="h-[100dvh] w-full flex flex-col bg-[#121024] text-slate-100 relative overflow-hidden">
       <!-- Sleek Pro Dark IDE Header -->
-      <div class="bg-[#17142e] px-3 h-14 flex items-center justify-between border-b border-[#2b264e] shrink-0">
-        <div class="flex items-center gap-2 min-w-0">
+      <div class="bg-[#17142e] px-2.5 sm:px-3 h-14 flex items-center justify-between border-b border-[#2b264e] shrink-0">
+        <div class="flex items-center gap-1.5 min-w-0">
           <button onclick="navigate('#/projects')" class="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
           <button onclick="toggleEdDrawer(true)" class="p-2 rounded-xl bg-[#27234a] active:scale-95 transition"><i data-lucide="menu" class="w-4 h-4 text-purple-200"></i></button>
           <span class="font-extrabold text-sm sm:text-base truncate pl-1">${escapeAttr(proj.name)}</span>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button onclick="state.edFindOpen=!state.edFindOpen; render()" title="Find & Replace" class="p-2.5 rounded-xl ${state.edFindOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-slate-200"} active:scale-95 transition"><i data-lucide="search" class="w-4 h-4"></i></button>
-          <button onclick="cmToolbarAct('format')" title="Format Code" class="p-2.5 rounded-xl bg-[#27234a] text-sky-300 active:scale-95 transition"><i data-lucide="sparkles" class="w-4 h-4"></i></button>
-          <button onclick="saveWebEditorNow()" title="Save" class="p-2.5 rounded-xl bg-[#27234a] text-emerald-300 active:scale-95 transition"><i data-lucide="save" class="w-4 h-4"></i></button>
+        <div class="flex items-center gap-1 shrink-0">
+          <button onclick="state.edAiModalOpen=true; render()" title="AI Assistant" class="ai-pill px-2.5 py-2 rounded-xl text-[11px] font-extrabold active:scale-95">✨ AI</button>
+          <button onclick="state.edFindOpen=!state.edFindOpen; render()" title="Find & Replace" class="p-2 rounded-xl ${state.edFindOpen ? "bg-violet-600 text-white" : "bg-[#27234a] text-slate-200"} active:scale-95 transition"><i data-lucide="search" class="w-4 h-4"></i></button>
+          <button onclick="cmToolbarAct('format')" title="Format Code" class="p-2 rounded-xl bg-[#27234a] text-sky-300 active:scale-95 transition"><i data-lucide="sparkles" class="w-4 h-4"></i></button>
+          <button onclick="saveWebEditorNow()" title="Save" class="p-2 rounded-xl bg-[#27234a] text-emerald-300 active:scale-95 transition"><i data-lucide="save" class="w-4 h-4"></i></button>
           <button onclick="previewWebEditorNow()" title="Run Preview" class="btn-purple px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1"><i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i><span>Run</span></button>
-          <button onclick="buildWebEditorNow()" title="Build APK" class="p-2.5 rounded-xl bg-[#27234a] text-purple-300 active:scale-95 transition"><i data-lucide="rocket" class="w-4 h-4"></i></button>
+          <button onclick="buildWebEditorNow()" title="Build APK" class="p-2 rounded-xl bg-[#27234a] text-purple-300 active:scale-95 transition"><i data-lucide="rocket" class="w-4 h-4"></i></button>
         </div>
       </div>
 
@@ -370,7 +495,7 @@ export function renderProCodeEditor(ctx) {
         <span class="text-emerald-400 font-semibold">● Auto-Saved</span>
       </div>
 
-      <!-- File Drawer -->
+      <!-- File Drawer (With Single & ALL ZIP Export) -->
       ${state.edDrawerOpen ? `
         <div class="absolute inset-0 z-40 flex">
           <div class="w-72 bg-[#17142e] text-slate-100 h-full flex flex-col justify-between p-4 shadow-2xl border-r border-[#2b264e]">
@@ -382,7 +507,7 @@ export function renderProCodeEditor(ctx) {
               <div class="grid grid-cols-3 gap-1.5 text-center text-[11px] font-bold">
                 <button onclick="createEdNewFile()" class="p-2.5 rounded-xl bg-[#242047] border border-[#342f61]">+ File</button>
                 <label class="p-2.5 rounded-xl bg-[#242047] border border-[#342f61] cursor-pointer">Import<input type="file" class="hidden" onchange="importEdFile(event)" /></label>
-                <button onclick="exportEdProject()" class="p-2.5 rounded-xl bg-[#242047] border border-[#342f61]">Export</button>
+                <button onclick="exportEdProject()" class="p-2.5 rounded-xl bg-[#242047] border border-[#342f61]">HTML</button>
               </div>
               <div class="space-y-1.5">
                 ${files.map((f) => `
@@ -391,9 +516,29 @@ export function renderProCodeEditor(ctx) {
                     <button data-fname="${escapeAttr(f.name)}" onclick="deleteEdFile(this.dataset.fname)" class="text-rose-400 px-2 text-sm">×</button>
                   </div>`).join("")}
               </div>
+              <div class="pt-3 border-t border-[#2b264e] space-y-2 text-[11px] font-bold">
+                <button onclick="exportEdProjectZip(false)" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600/25 border border-emerald-500/40 text-emerald-200 text-left">⬇ Export Project Web (.zip)</button>
+                <button onclick="exportEdProjectZip(true)" class="w-full py-2.5 px-3 rounded-xl bg-violet-600/25 border border-violet-500/40 text-purple-200 text-left">⬇ Export Android Project (.zip)</button>
+                <button onclick="window.exportAllProjectsZip && exportAllProjectsZip()" class="w-full py-2.5 px-3 rounded-xl bg-[#242047] border border-[#342f61] text-sky-200 text-left">📦 Export ALL Apps (.zip)</button>
+              </div>
             </div>
           </div>
           <div onclick="toggleEdDrawer(false)" class="flex-1 bg-black/55 backdrop-blur-xs"></div>
+        </div>` : ""}
+
+      <!-- Web Editor AI Assistant Modal -->
+      ${state.edAiModalOpen ? `
+        <div onclick="if(event.target===this){state.edAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3">
+          <div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs">
+            <div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div>
+            <div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ AI Assistant (${escapeAttr(activeFile.name)})</h3><button onclick="state.edAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+            <textarea id="webAiPromptInp" rows="3" placeholder="Ask AI to write, redesign, or fix code in this file..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.edAiPrompt || "")}</textarea>
+            <div class="flex gap-2">
+              <button onclick="runWebAiPrompt()" class="ai-pill px-5 py-2.5 rounded-xl font-bold">✨ Generate / Fix</button>
+              <button onclick="state.edAiModalOpen=false; navigate('#/settings')" class="px-3.5 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ AI Key</button>
+            </div>
+            ${state.edAiLoading ? `<div class="py-6 text-center"><span class="spinner"></span> Thinking...</div>` : state.edAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><pre class="whitespace-pre-wrap font-mono text-[11px] text-slate-200 max-h-60 overflow-y-auto">${escapeAttr(state.edAiResponse)}</pre>${state.edAiExtractedCode ? `<button onclick="applyWebAiCode()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to ${escapeAttr(activeFile.name)}</button>` : ""}</div>` : ""}
+          </div>
         </div>` : ""}
 
       <!-- Quick Live Preview + Live JS Console -->
@@ -514,6 +659,7 @@ export function renderProGithubBuild(ctx) {
   if (!state.buildHistory) state.buildHistory = JSON.parse(localStorage.getItem("wevlo_build_history") || "[]");
   if (state.ghAutoSyncYaml === undefined) state.ghAutoSyncYaml = false;
   if (state.ghAutoBumpVersion === undefined) state.ghAutoBumpVersion = true;
+  if (state.ghLogErrorsOnly === undefined) state.ghLogErrorsOnly = false;
   if (!state.newRepoPriv) state.newRepoPriv = "private";
   if (!state.newRepoLang) state.newRepoLang = "java";
   if (state.newRepoStarter === undefined) state.newRepoStarter = true;
@@ -668,7 +814,7 @@ export function renderProGithubBuild(ctx) {
     if (runId) {
       try {
         const artRes = await ghFetch(`/repos/${repoFull}/actions/runs/${runId}/artifacts`);
-        const art = (artRes.artifacts || []).find((a) => !a.expired);
+        const art = (artRes.artifacts || []).find((a) => !a.expired && a.name !== "build-logs");
         if (art) {
           out.artifactApiUrl = art.archive_download_url;
           out.artifactName = art.name;
@@ -744,15 +890,19 @@ export function renderProGithubBuild(ctx) {
               runUrl: latest.html_url,
               time: new Date().toLocaleString()
             });
-            try {
-              const logAsset = (await ghFetch(`/repos/${repoFull}/releases/tags/log-latest`)).assets?.find((a) => a.name === "build-output.log");
-              if (logAsset) {
-                const logText = await (await fetch(logAsset.url, { headers: { Authorization: "Bearer " + state.githubToken, Accept: "application/octet-stream" }, cache: "no-store" })).text();
-                state.activeBuild.rawLogText = logText;
-                state.activeBuild.compilerErrors = extractCompilerErrors(logText);
-              }
-            } catch {}
-            showToast("Build Failed! Check Output / Problems.", "error");
+            // Fetch exact GitHub Actions logs, annotations & build-output.log
+            const diag = await fetchGithubActionsDiagnostics({
+              repoFull,
+              runId: latest.id,
+              ghFetch,
+              githubToken: state.githubToken
+            });
+            state.activeBuild.rawLogText = diag.rawLogText || "";
+            state.activeBuild.compilerErrors = diag.compilerErrors || [];
+            state.activeBuild.importantErrors = diag.importantErrors || [];
+            state.activeBuild.annotations = diag.annotations || [];
+            if (diag.steps?.length) state.activeBuild.steps = diag.steps;
+            showToast("Build Failed! Exact GitHub errors loaded.", "error");
           }
           saveActiveBuild();
           if (state.route === "#/github-build" && state.ghIdeOpen) render();
@@ -770,6 +920,75 @@ export function renderProGithubBuild(ctx) {
       } catch {}
     }, 6000);
   }
+
+  window.fetchLatestBuildLogsNow = async () => {
+    if (!state.selectedGhRepo || !state.githubToken) return;
+    const repoFull = state.selectedGhRepo;
+    showToast("Fetching GitHub Actions logs...", "info");
+    try {
+      let runId = state.activeBuild?.runId;
+      let latest = null;
+      if (!runId) {
+        latest = (await ghFetch(`/repos/${repoFull}/actions/runs?per_page=1`)).workflow_runs?.[0];
+        runId = latest?.id;
+      }
+      if (!runId) return showToast("No workflow run found yet!", "info");
+      if (!state.activeBuild) {
+        state.activeBuild = {
+          repoFull, branch: state.ghBranch || "main", task: state.ghGradleTask || "assembleDebug",
+          status: latest?.conclusion === "success" ? "success" : "failed", progress: 100,
+          runId, runUrl: latest?.html_url || "", logs: [], steps: [], compilerErrors: []
+        };
+      }
+      const diag = await fetchGithubActionsDiagnostics({ repoFull, runId, ghFetch, githubToken: state.githubToken });
+      state.activeBuild.rawLogText = diag.rawLogText || "";
+      state.activeBuild.compilerErrors = diag.compilerErrors || [];
+      state.activeBuild.importantErrors = diag.importantErrors || [];
+      state.activeBuild.annotations = diag.annotations || [];
+      if (diag.steps?.length) state.activeBuild.steps = diag.steps;
+      saveActiveBuild();
+      render();
+      showToast(diag.rawLogText ? "GitHub logs loaded!" : "Loaded step & annotation diagnostics!", "success");
+    } catch (e) {
+      showToast("Could not fetch logs: " + e.message, "error");
+    }
+  };
+
+  window.exportGhRepoAsZip = async (prefixFilter = "") => {
+    flushActiveCmDraft();
+    if (!state.githubToken || !state.selectedGhRepo) return showToast("Select a repository first!", "error");
+    const repoFull = state.selectedGhRepo;
+    const files = (state.ghTreeFiles || []).filter((f) => !prefixFilter || f.path.startsWith(prefixFilter + "/") || f.path === prefixFilter);
+    if (!files.length) return showToast("No files to export!", "error");
+    try {
+      const JSZip = await ensureJSZip();
+      const zip = new JSZip();
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        showToast(`Packing ZIP (${i + 1}/${files.length}): ${f.path.split("/").pop()}`, "info");
+        const relPath = prefixFilter && f.path.startsWith(prefixFilter + "/") ? f.path.slice(prefixFilter.length + 1) : f.path;
+        const k = draftKey(f.path, repoFull);
+        if (state.ghDirtyMap[k] && state.ghDrafts[k] !== undefined && !isImageFile(f.path)) {
+          zip.file(relPath, state.ghDrafts[k]);
+        } else {
+          try {
+            const blobData = await ghFetch(`/repos/${repoFull}/git/blobs/${f.sha}`);
+            const cleanB64 = (blobData.content || "").replace(/\s/g, "");
+            zip.file(relPath, cleanB64, { base64: true });
+          } catch {}
+        }
+      }
+      const outBlob = await zip.generateAsync({ type: "blob" });
+      const repoSlug = (prefixFilter ? `${repoFull.split("/")[1]}-${prefixFilter.split("/").pop()}` : repoFull.split("/")[1]) || "repo";
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(outBlob);
+      a.download = `${repoSlug}-${state.ghBranch || "main"}.zip`;
+      a.click();
+      showToast(`✓ Exported ${files.length} files as .ZIP!`, "success");
+    } catch (e) {
+      showToast("ZIP Export failed: " + e.message, "error");
+    }
+  };
 
   window.cmToolbarAct = (act) => runEditorToolbarAction(act, showToast);
   window.ghFindNext = () => findNextInEditor(document.getElementById("ghFindInput")?.value || "", showToast);
@@ -1000,6 +1219,17 @@ export function renderProGithubBuild(ctx) {
     openQrShareModal(link, `Download ${ab?.apkName || "App APK"}`);
   };
 
+  window.copyRawBuildLog = async () => {
+    const txt = state.activeBuild?.rawLogText || state.activeBuild?.errorSummary || "";
+    if (!txt) return showToast("No build log available yet!", "error");
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast("GitHub error log copied!", "success");
+    } catch {
+      showToast("Could not copy log!", "error");
+    }
+  };
+
   window.downloadRepoKeystoreFile = async () => {
     if (!state.githubToken || !state.selectedGhRepo) return showToast("Please select a repository first!", "error");
     const repoFull = state.selectedGhRepo, branch = state.ghBranch || "main";
@@ -1102,8 +1332,9 @@ export function renderProGithubBuild(ctx) {
     if (mode === "fix_build") {
       const errSummary = ab?.errorSummary || "";
       const compErrs = (ab?.compilerErrors || []).map((e) => `${e.file}:${e.line} — ${e.message}`).join("\n");
-      const rawTail = (ab?.rawLogText || "").slice(-2500);
-      finalPrompt = `Fix this build error.\nSummary: ${errSummary}\nErrors:\n${compErrs}\nBuild Log Tail:\n${rawTail}\n\nCurrent open file (${activePath}):\n\`\`\`\n${curCode.slice(0, 6000)}\n\`\`\``;
+      const impErrs = (ab?.importantErrors || []).join("\n");
+      const rawTail = (ab?.rawLogText || "").slice(-3500);
+      finalPrompt = `Fix this GitHub Actions build error.\nSummary: ${errSummary}\nParsed Errors:\n${compErrs}\nKey Error Lines:\n${impErrs}\nBuild Log Tail:\n${rawTail}\n\nCurrent open file (${activePath}):\n\`\`\`\n${curCode.slice(0, 6000)}\n\`\`\``;
     } else if (curCode && !finalPrompt.includes("```")) {
       finalPrompt = `File: ${activePath}\nRequest: ${finalPrompt || "Review and improve this code."}\n\nCode:\n\`\`\`\n${curCode.slice(0, 6000)}\n\`\`\``;
     }
@@ -1335,7 +1566,8 @@ export function renderProGithubBuild(ctx) {
       status: "running", progress: 15, prevRunId, runId: null, runNumber: null,
       startedAt: new Date().toLocaleTimeString(),
       logs: [{ time: new Date().toLocaleTimeString(), msg: `Starting ${activeFw.toUpperCase()} build v${cfg.versionName} (#${cfg.versionCode}) (${task})...${savedBeforeBuild ? ` Pushed ${savedBeforeBuild} update(s).` : ""}`, isErr: false }],
-      steps: [], compilerErrors: [], apkUrl: "", apkApiUrl: "", apkName: "", apkSize: "", artifactApiUrl: "", artifactName: "", artifactSize: "", errorSummary: ""
+      steps: [], compilerErrors: [], importantErrors: [], annotations: [], rawLogText: "",
+      apkUrl: "", apkApiUrl: "", apkName: "", apkSize: "", artifactApiUrl: "", artifactName: "", artifactSize: "", errorSummary: ""
     };
     recordBuildHistoryEntry({
       buildUid, repoFull, framework: activeFw, task, versionName: cfg.versionName, versionCode: cfg.versionCode, status: "running", time: new Date().toLocaleString()
@@ -2145,6 +2377,12 @@ export function renderProGithubBuild(ctx) {
       });
     }
 
+    // Filter full GitHub console log if "Errors Only" toggle is active
+    const rawLogLines = (ab?.rawLogText || "").split("\n");
+    const displayedLogText = state.ghLogErrorsOnly
+      ? rawLogLines.filter((l) => /(error|failure|fatal|exception|execution failed|missing|could not|unable|##\[error\]|npm err)/i.test(l)).join("\n") || "No matching error lines found — switch to Full Log."
+      : ab?.rawLogText || "";
+
     return `
       <div class="h-[100dvh] w-full flex flex-col bg-[#110f22] text-slate-100 overflow-hidden relative">
         <!-- Mobile Pro IDE Topbar -->
@@ -2168,7 +2406,8 @@ export function renderProGithubBuild(ctx) {
           </div>
 
           ${state.ghNavMenuOpen ? `<div class="absolute left-3 top-14 z-50 w-64 bg-[#1e1a3a] border border-[#3a3469] rounded-2xl shadow-2xl p-2 space-y-1 text-xs font-bold animate-slide-up max-h-[75vh] overflow-y-auto">
-            <button onclick="state.ghNavMenuOpen=false; openIconStudioModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-emerald-300">🎨 App Icon &amp; Splash Studio</button>
+            <button onclick="state.ghNavMenuOpen=false; exportGhRepoAsZip('')" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-emerald-300">📦 Export Full Repo (.zip)</button>
+            <button onclick="state.ghNavMenuOpen=false; openIconStudioModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-purple-200">🎨 App Icon &amp; Splash Studio</button>
             <button onclick="state.ghNavMenuOpen=false; openPermsAdmobModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-amber-300">🛡 Permissions &amp; AdMob</button>
             <button onclick="state.ghNavMenuOpen=false; openCommitHistoryModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-sky-300">⏱ Commit History &amp; Rollback</button>
             <button onclick="state.ghNavMenuOpen=false; openBranchModal()" class="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-white/10 text-purple-300">⎇ Branches (${escapeAttr(state.ghBranch || "main")})</button>
@@ -2206,7 +2445,10 @@ export function renderProGithubBuild(ctx) {
                   <p class="text-[11px] text-purple-300">${fwInfo.name} • ${files.length} files ${dirtyCount ? `• ${dirtyCount} unsaved` : ""}</p>
                 </div>
               </div>
-              <a href="https://github.com/${escapeAttr(state.selectedGhRepo)}" target="_blank" class="border border-[#3a3469] bg-[#242047] px-3 py-2 rounded-xl text-xs font-bold shrink-0">GitHub ↗</a>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button onclick="exportGhRepoAsZip('')" title="Export Full Repo as ZIP" class="border border-emerald-500/40 bg-emerald-600/25 text-emerald-200 px-3 py-2 rounded-xl text-xs font-bold">⬇ .ZIP</button>
+                <a href="https://github.com/${escapeAttr(state.selectedGhRepo)}" target="_blank" class="border border-[#3a3469] bg-[#242047] px-3 py-2 rounded-xl text-xs font-bold">GitHub ↗</a>
+              </div>
             </div>
             ${state.ghTreeLoading ? `<div class="py-12 text-center"><span class="spinner"></span></div>` : files.length === 0 ? `
               <div class="p-6 rounded-2xl border border-dashed border-[#342f61] text-center space-y-3">
@@ -2279,7 +2521,6 @@ export function renderProGithubBuild(ctx) {
               <button onclick="applyRepoAppConfig(false)" class="w-full py-3 rounded-2xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-bold hover:bg-emerald-600/40">✅ Apply &amp; Push Config to GitHub</button>
             </div>
 
-            <!-- App Icon Studio + Permissions/AdMob Pro Cards -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <button onclick="openIconStudioModal()" class="p-4 rounded-3xl bg-[#191632] border border-violet-500/40 text-left space-y-1 active:scale-[0.98] transition">
                 <p class="font-extrabold text-sm text-purple-200">🎨 App Icon &amp; Splash Studio</p>
@@ -2291,7 +2532,6 @@ export function renderProGithubBuild(ctx) {
               </button>
             </div>
 
-            <!-- KEYSTORE BACKUP, DOWNLOAD & IMPORT -->
             <div class="bg-[#191632] border border-emerald-500/40 rounded-3xl p-4 space-y-3 text-xs">
               <div class="flex items-center justify-between gap-2">
                 <div>
@@ -2324,26 +2564,28 @@ export function renderProGithubBuild(ctx) {
               </label>
             </div>
 
-            <button onclick="resetRepairWorkflowYaml()" class="w-full py-3 rounded-2xl bg-[#231f42] border border-[#322d5c] text-purple-200 text-xs font-bold">🔧 Update / Repair wevlo-build.yml (Fixed Keystore &amp; Auto-Updater)</button>
+            <button onclick="resetRepairWorkflowYaml()" class="w-full py-3 rounded-2xl bg-[#231f42] border border-[#322d5c] text-purple-200 text-xs font-bold">🔧 Update / Repair wevlo-build.yml (Full Logs + Fixed Keystore)</button>
             <button onclick="startPersistentIdeBuild()" class="w-full btn-purple py-4 rounded-2xl text-sm font-extrabold">🚀 Start ${fwInfo.badge} Build ${dirtyCount ? `(Push ${dirtyCount} Edited File${dirtyCount > 1 ? "s" : ""})` : ""}</button>
             <button onclick="enableCloudReleaseSigning()" class="w-full py-3.5 rounded-2xl border border-purple-500/40 bg-purple-900/20 text-purple-200 text-xs font-bold">${localStorage.getItem("wevlo_cloud_signed_" + state.selectedGhRepo) ? "✓ Cloud Keystore Signing Active" : "🔐 Setup Play Store Cloud Signing"}</button>
           </div>` : ""}
 
-          <!-- TAB 4: OUTPUT / TERMINAL / LOGCAT / PROBLEMS -->
+          <!-- TAB 4: OUTPUT / EXACT GITHUB CONSOLE / TERMINAL / LOGCAT / PROBLEMS -->
           ${tab === "output" ? `<div class="flex-1 flex flex-col min-h-0">
             <div class="bg-[#191632] px-3 flex items-center gap-3 overflow-x-auto no-scrollbar border-b border-[#2b264e] text-xs font-bold shrink-0">
               <button onclick="state.ghOutputSubTab='terminal'; render()" class="py-3 shrink-0 ${state.ghOutputSubTab === "terminal" ? "text-white border-b-2 border-purple-500" : "text-slate-400"}">&gt;_ Terminal</button>
-              <button onclick="state.ghOutputSubTab='output'; render()" class="py-3 shrink-0 ${state.ghOutputSubTab === "output" ? "text-white border-b-2 border-purple-500" : "text-slate-400"}">≡ Build Output</button>
+              <button onclick="state.ghOutputSubTab='output'; render()" class="py-3 shrink-0 ${state.ghOutputSubTab === "output" ? "text-white border-b-2 border-purple-500" : "text-slate-400"}">≡ Build Output &amp; Logs</button>
               <button onclick="state.ghOutputSubTab='logcat'; render()" class="py-3 shrink-0 ${state.ghOutputSubTab === "logcat" ? "text-white border-b-2 border-purple-500" : "text-slate-400"}">📱 Logcat</button>
               <button onclick="state.ghOutputSubTab='problems'; render()" class="py-3 shrink-0 ${state.ghOutputSubTab === "problems" ? "text-white border-b-2 border-purple-500" : "text-slate-400"}">ⓘ Problems (${issues.length})</button>
             </div>
             ${state.ghOutputSubTab === "terminal" ? `<div class="flex-1 flex flex-col min-h-0 p-3 font-mono text-xs"><div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-2 shrink-0">${["gradle check", "ls", "build", "clear", "help"].map((c) => `<button onclick="execTerminalInput('${c}')" class="px-3 py-1.5 rounded-xl bg-[#231f42] text-purple-300 shrink-0">${c}</button>`).join("")}</div><div class="flex-1 overflow-y-auto space-y-1 text-slate-200 bg-[#0d0c18] p-3 rounded-2xl border border-[#252142]">${state.ghTerminalLines.map((l) => `<div class="whitespace-pre-wrap">${l.replace(/</g, "&lt;")}</div>`).join("")}</div><div class="mt-2 flex gap-2 shrink-0"><input id="ghTermInput" onkeydown="if(event.key==='Enter') execTerminalInput()" placeholder="Type command..." class="flex-1 bg-[#1b1836] border border-[#342f61] rounded-2xl px-3.5 py-2.5 text-xs text-white" /><button onclick="execTerminalInput()" class="btn-purple px-5 rounded-2xl font-bold">Run</button></div></div>` : ""}
-            ${state.ghOutputSubTab === "output" ? `<div class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">${!ab ? `<p class="text-slate-400 font-mono">$ Ready — press Start Build.</p>` : `<div class="bg-[#191632] border border-[#2f2a57] rounded-3xl p-4 space-y-3.5">
-              <div class="flex justify-between items-center gap-2">
+            ${state.ghOutputSubTab === "output" ? `<div class="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">${!ab ? `<div class="space-y-3"><p class="text-slate-400 font-mono">$ Ready — press Start Build or fetch last GitHub Actions log.</p><button onclick="fetchLatestBuildLogsNow()" class="px-4 py-2.5 rounded-xl bg-[#27234a] font-bold text-sky-300">↻ Fetch Last GitHub Run Logs</button></div>` : `<div class="bg-[#191632] border border-[#2f2a57] rounded-3xl p-4 space-y-3.5">
+              <div class="flex flex-wrap justify-between items-center gap-2">
                 <span class="font-extrabold text-sm">${ab.status === "running" ? "⏳ Building..." : ab.status === "success" ? "✓ Build Succeeded" : "✖ Build Failed"}</span>
-                <div class="flex gap-1.5">
-                  ${ab.status === "success" ? `<button onclick="refreshBuildOutputs()" title="Check APK Download" class="bg-[#27234a] px-3 py-1.5 rounded-xl font-bold text-sky-300">↻ APK</button>` : ""}
-                  <button onclick="downloadBuildReportTxt()" class="bg-[#27234a] px-3 py-1.5 rounded-xl font-bold text-purple-300">⬇ Log</button>
+                <div class="flex gap-1.5 flex-wrap">
+                  <button onclick="fetchLatestBuildLogsNow()" title="Fetch Full GitHub Logs" class="bg-[#27234a] px-3 py-1.5 rounded-xl font-bold text-sky-300">↻ Logs</button>
+                  ${ab.status === "success" ? `<button onclick="refreshBuildOutputs()" title="Check APK Download" class="bg-[#27234a] px-3 py-1.5 rounded-xl font-bold text-emerald-300">↻ APK</button>` : ""}
+                  <button onclick="copyRawBuildLog()" class="bg-[#27234a] px-3 py-1.5 rounded-xl font-bold text-slate-200">Copy</button>
+                  <button onclick="downloadBuildReportTxt()" class="bg-[#27234a] px-3 py-1.5 rounded-xl font-bold text-purple-300">⬇ .txt</button>
                 </div>
               </div>
               <div class="w-full h-2.5 bg-[#121024] rounded-full overflow-hidden"><div class="h-full bg-purple-600 transition-all" style="width:${ab.progress}%"></div></div>
@@ -2351,9 +2593,22 @@ export function renderProGithubBuild(ctx) {
               ${ab.apkUrl ? `<div class="flex gap-2"><button data-api="${escapeAttr(ab.apkApiUrl)}" data-name="${escapeAttr(ab.apkName)}" data-url="${escapeAttr(ab.apkUrl)}" onclick="downloadBuiltApkAsset(this.dataset.api, this.dataset.name, this.dataset.url)" class="flex-1 btn-purple py-3.5 rounded-2xl font-extrabold text-sm">⬇ Download ${escapeAttr(ab.apkName)} (${escapeAttr(ab.apkSize)})</button><button onclick="shareIdeApkQr()" class="px-4 py-3.5 rounded-2xl bg-[#27234a] text-purple-200 font-bold shrink-0">QR</button></div>` : ""}
               ${ab.artifactApiUrl ? `<button data-api="${escapeAttr(ab.artifactApiUrl)}" data-name="${escapeAttr(ab.artifactName)}" data-url="${escapeAttr(ab.runUrl || "")}" onclick="downloadArtifactApk(this.dataset.api, this.dataset.name, this.dataset.url)" class="w-full py-3 rounded-2xl font-bold bg-emerald-600 text-white">⬇ Download APK from Artifact (${escapeAttr(ab.artifactName)} • ${escapeAttr(ab.artifactSize)})</button>` : ""}
               ${ab.status === "success" && !ab.apkUrl && !ab.artifactApiUrl ? `<div class="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 space-y-2"><p class="font-bold">Build succeeded, but no APK Release or Artifact was found.</p><div class="flex flex-wrap gap-2"><button onclick="refreshBuildOutputs()" class="px-3.5 py-2 rounded-xl bg-[#27234a] font-bold text-sky-300">🔄 Refresh</button><button onclick="repairWorkflowAndRebuild()" class="btn-purple px-3.5 py-2 rounded-xl font-bold">🔧 Update wevlo-build.yml &amp; Rebuild</button></div></div>` : ""}
-              ${(ab.compilerErrors || []).length ? `<div class="space-y-1.5 pt-2 border-t border-[#2b264e]"><p class="font-bold text-rose-300">Compiler Errors (Tap to Jump):</p>${ab.compilerErrors.map((e) => `<button data-file="${escapeAttr(e.file)}" data-line="${e.line}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="w-full text-left p-2.5 rounded-xl bg-rose-500/15 text-rose-200 font-mono text-[11px]"><b>${escapeAttr(e.file)}:${e.line}</b> — ${escapeAttr(e.message)}</button>`).join("")}</div>` : ""}
-              ${(ab.steps || []).length ? `<div class="space-y-1.5 pt-2 border-t border-[#2b264e]">${ab.steps.map((s) => `<div class="flex justify-between font-mono text-[11px]"><span>${escapeAttr(s.name)}</span><span class="${s.conclusion === "failure" ? "text-rose-400" : s.conclusion === "success" ? "text-emerald-400" : "text-amber-300"}">${escapeAttr(s.conclusion || s.status)}</span></div>`).join("")}</div>` : ""}
-              ${ab.runUrl ? `<a href="${escapeAttr(ab.runUrl)}" target="_blank" class="inline-block text-purple-400 underline font-bold">Full GitHub Logs ↗</a>` : ""}
+
+              <!-- Exact Compiler Errors & Annotations (Tap to Jump) -->
+              ${(ab.compilerErrors || []).length ? `<div class="space-y-1.5 pt-2 border-t border-[#2b264e]"><p class="font-bold text-rose-300">Exact GitHub Errors &amp; Annotations (Tap to Jump):</p>${ab.compilerErrors.map((e) => `<button data-file="${escapeAttr(e.file)}" data-line="${e.line}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="w-full text-left p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 font-mono text-[11px]"><b>${escapeAttr(e.file)}:${e.line}</b> — ${escapeAttr(e.message)}</button>`).join("")}</div>` : ""}
+
+              <!-- Exact GitHub Actions Terminal Console inside Website -->
+              ${ab.rawLogText ? `
+              <div class="pt-2 border-t border-[#2b264e] space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-extrabold text-sky-300">📜 GitHub Actions Console Log</span>
+                  <button onclick="state.ghLogErrorsOnly=!state.ghLogErrorsOnly; render()" class="px-2.5 py-1 rounded-lg text-[10px] font-bold ${state.ghLogErrorsOnly ? "bg-rose-600 text-white" : "bg-[#27234a] text-slate-200"}">${state.ghLogErrorsOnly ? "Showing Errors Only" : "Filter Errors Only"}</button>
+                </div>
+                <pre class="bg-[#0a0914] border border-[#2c2754] rounded-2xl p-3 font-mono text-[10.5px] leading-relaxed text-slate-200 max-h-72 overflow-auto whitespace-pre-wrap break-words">${escapeAttr(displayedLogText)}</pre>
+              </div>` : ""}
+
+              ${(ab.steps || []).length ? `<div class="space-y-1.5 pt-2 border-t border-[#2b264e]"><p class="font-bold text-slate-300 mb-1">GitHub Workflow Steps:</p>${ab.steps.map((s) => `<div class="flex justify-between font-mono text-[11px] py-0.5"><span class="truncate pr-2">${escapeAttr(s.name)}</span><span class="shrink-0 font-bold ${s.conclusion === "failure" ? "text-rose-400" : s.conclusion === "success" ? "text-emerald-400" : "text-amber-300"}">${escapeAttr(s.conclusion || s.status)}</span></div>`).join("")}</div>` : ""}
+              ${ab.runUrl ? `<a href="${escapeAttr(ab.runUrl)}" target="_blank" class="inline-block text-purple-400 underline font-bold">Open on GitHub.com ↗</a>` : ""}
             </div>`}</div>` : ""}
             ${state.ghOutputSubTab === "logcat" ? `<div class="flex-1 flex flex-col min-h-0 p-3 space-y-2 text-xs"><div class="flex justify-between items-center"><span class="font-bold text-slate-400">Live Logcat</span><div class="flex gap-2"><button onclick="exportLogcatTxt()" class="px-3 py-1.5 rounded-xl bg-[#231f42] font-bold">Export .txt</button><button onclick="state.ghLogcat=[]; localStorage.removeItem('wevlo_logcat'); render()" class="px-3 py-1.5 rounded-xl bg-[#231f42] text-rose-400 font-bold">Clear</button></div></div><div class="flex-1 overflow-y-auto bg-[#0d0c18] border border-[#252142] rounded-2xl p-3 font-mono text-[11px] space-y-1">${state.ghLogcat.length === 0 ? `<p class="text-slate-500">No events yet.</p>` : state.ghLogcat.map((l) => `<div class="${l.level === "E" ? "text-rose-400" : l.level === "W" ? "text-amber-300" : "text-emerald-300"}">[${escapeAttr(l.time)}] ${escapeAttr(l.level)}/${escapeAttr(l.tag)}: ${escapeAttr(l.msg)}</div>`).join("")}</div></div>` : ""}
             ${state.ghOutputSubTab === "problems" ? `<div class="flex-1 overflow-y-auto p-4 space-y-2.5 text-xs">${issues.length === 0 ? `<p class="text-emerald-400 font-bold">✓ No problems found for ${fwInfo.name}.</p>` : `<div class="flex justify-end"><button onclick="openAiAssistantModal(); runAiStudioPrompt('fix_build')" class="ai-pill px-4 py-2 rounded-xl font-bold">✨ Ask AI to Fix Errors</button></div>` + issues.map((p, idx) => `<div class="p-3.5 rounded-2xl border ${p.severity === "error" ? "bg-rose-500/10 border-rose-500/40" : "bg-amber-500/10 border-amber-500/40"} space-y-2"><div class="flex justify-between items-center"><b class="text-rose-300">${escapeAttr(p.file)}:${p.line || 1}</b><span class="uppercase text-[10px] font-extrabold">${escapeAttr(p.severity)}</span></div><p class="text-slate-200">${escapeAttr(p.message)}</p><div class="flex gap-2">${p.fixPath ? `<button onclick="autoFixProblem(${idx})" class="btn-purple px-4 py-2 rounded-xl text-[11px] font-bold">⚡ Auto-Fix</button>` : `<button data-file="${escapeAttr(p.file)}" data-line="${p.line || 1}" onclick="jumpToProblemLine(this.dataset.file, Number(this.dataset.line))" class="bg-[#27234a] px-4 py-2 rounded-xl text-[11px] font-bold text-purple-200">Go to Line →</button>`}</div></div>`).join("")}</div>` : ""}
@@ -2367,24 +2622,19 @@ export function renderProGithubBuild(ctx) {
 
         ${renderSmartImportModalHtml()}
 
-        <!-- Branch Switcher & Creator Modal -->
         ${state.ghBranchModalOpen ? `<div onclick="if(event.target===this){state.ghBranchModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[82vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3.5 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">⎇ Switch or Create Branch</h3><button onclick="state.ghBranchModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><div class="flex gap-2"><input id="ghNewBranchInp" placeholder="feature/new-ui" class="studio-input flex-1 bg-[#121024] border border-[#3b3569] rounded-2xl px-3.5 py-2 text-white" /><button onclick="createNewGhBranch()" class="btn-purple px-4 rounded-2xl font-bold">+ Create</button></div><div class="space-y-1.5">${(state.ghRepoBranches || []).map((b) => `<button data-br="${escapeAttr(b.name)}" onclick="switchGhBranch(this.dataset.br)" class="w-full text-left p-3 rounded-2xl flex justify-between items-center font-bold ${b.name === state.ghBranch ? "bg-violet-600/30 border border-violet-500 text-white" : "bg-[#121024] border border-[#2c2754] text-slate-200"}"><span>⎇ ${escapeAttr(b.name)}</span>${b.name === state.ghBranch ? `<span class="text-[10px] text-emerald-300">ACTIVE</span>` : ""}</button>`).join("")}</div></div></div>` : ""}
 
-        <!-- Commit History & Rollback Modal -->
         ${state.ghCommitsModalOpen ? `<div onclick="if(event.target===this){state.ghCommitsModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[85vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">⏱ Commit History &amp; Rollback</h3><button onclick="state.ghCommitsModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>${state.ghCommitsLoading ? `<div class="py-8 text-center"><span class="spinner"></span></div>` : state.ghCommitDetail ? `<div class="space-y-2.5"><button onclick="state.ghCommitDetail=null; render()" class="px-3 py-1.5 rounded-xl bg-[#27234a] font-bold">← All Commits</button><p class="font-bold text-purple-200">${escapeAttr(state.ghCommitDetail.commit?.message || "")}</p><div class="space-y-1.5">${(state.ghCommitDetail.files || []).map((f) => `<div class="p-3 rounded-2xl bg-[#121024] border border-[#2c2754] flex items-center justify-between gap-2"><span class="font-mono truncate">${escapeAttr(f.filename)}</span><button data-sha="${escapeAttr(state.ghCommitDetail.sha)}" data-path="${escapeAttr(f.filename)}" onclick="restoreFileFromCommit(this.dataset.sha, this.dataset.path)" class="btn-purple px-3 py-1.5 rounded-xl font-bold shrink-0">↺ Restore</button></div>`).join("")}</div></div>` : `<div class="space-y-2">${(state.ghCommitsList || []).map((c) => `<button data-sha="${escapeAttr(c.sha)}" onclick="inspectGhCommit(this.dataset.sha)" class="w-full text-left p-3 rounded-2xl bg-[#121024] border border-[#2c2754] hover:border-violet-500 space-y-1"><div class="flex justify-between"><b class="text-purple-300 font-mono">${escapeAttr(c.sha.slice(0, 7))}</b><span class="text-[10px] text-slate-400">${escapeAttr((c.commit?.author?.date || "").slice(0, 10))}</span></div><p class="font-semibold text-white truncate">${escapeAttr(c.commit?.message || "")}</p></button>`).join("")}</div>`}</div></div>` : ""}
 
-        <!-- App Icon & Splash Studio Modal -->
         ${state.ghIconModalOpen ? `<div onclick="if(event.target===this){state.ghIconModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3.5 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">🎨 App Icon &amp; Splash Studio</h3><button onclick="state.ghIconModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><p class="text-slate-300">১টি PNG/JPG লোগো সিলেক্ট করুন — সব <code>mipmap-*</code> সাইজের <code>ic_launcher.png</code> ও Splash তৈরি হয়ে GitHub-এ পুশ হবে।</p><label class="block w-full py-3.5 px-4 rounded-2xl border-2 border-dashed border-violet-500/50 text-center font-bold cursor-pointer bg-[#121024]">${state.iconStudioCfg?.previewUrl ? `<img src="${state.iconStudioCfg.previewUrl}" class="w-20 h-20 mx-auto rounded-2xl object-cover mb-2" style="background:${escapeAttr(state.iconStudioCfg.bgColor || "#ffffff")};padding:${Number(state.iconStudioCfg.paddingPct || 0)}px"/><span>Change Logo Image</span>` : "📷 Tap to Choose Logo (PNG/JPG)"}<input type="file" accept="image/*" class="hidden" onchange="onIconStudioFilePicked(event)" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="font-bold text-slate-300">Background Color</label><input type="color" value="${escapeAttr(state.iconStudioCfg?.bgColor || "#ffffff")}" onchange="state.iconStudioCfg.bgColor=this.value; render()" class="w-full h-11 mt-1 rounded-xl bg-[#121024] border border-[#342f61] p-1" /></div><div><label class="font-bold text-slate-300">Padding (${state.iconStudioCfg?.paddingPct ?? 8}%)</label><input type="range" min="0" max="25" value="${state.iconStudioCfg?.paddingPct ?? 8}" oninput="state.iconStudioCfg.paddingPct=this.value; render()" class="w-full mt-3 accent-violet-500" /></div></div><label class="flex items-center gap-2.5 cursor-pointer"><input type="checkbox" ${state.iconStudioCfg?.includeSplash !== false ? "checked" : ""} onchange="state.iconStudioCfg.includeSplash=this.checked" class="accent-violet-500 w-4 h-4" /><span>Also generate Splash Logo &amp; XML</span></label><button onclick="uploadGeneratedIconPack()" class="w-full btn-purple py-3.5 rounded-2xl font-extrabold text-sm">🚀 Generate &amp; Push to GitHub</button></div></div>` : ""}
 
-        <!-- AI Code Assistant & Error Fixer Modal -->
-        ${state.ghAiModalOpen ? `<div onclick="if(event.target===this){state.ghAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ AI Code Assistant &amp; Fixer</h3><button onclick="state.ghAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><textarea id="ghAiPromptInput" rows="3" placeholder="Ask AI to write a feature, explain, or fix this file..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.ghAiPrompt || "")}</textarea><div class="flex flex-wrap gap-2"><button onclick="runAiStudioPrompt('custom')" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Ask AI</button>${ab?.errorSummary || (ab?.compilerErrors || []).length ? `<button onclick="runAiStudioPrompt('fix_build')" class="px-4 py-2.5 rounded-xl bg-rose-500/25 border border-rose-500/40 text-rose-200 font-bold">🛠 Fix Last Build Error</button>` : ""}<button onclick="state.ghAiModalOpen=false; switchPageFromIde('#/settings')" class="px-3 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ API Key</button></div>${state.ghAiLoading ? `<div class="py-6 text-center"><span class="spinner"></span> Thinking...</div>` : state.ghAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><pre class="whitespace-pre-wrap font-mono text-[11px] text-slate-200 max-h-60 overflow-y-auto">${escapeAttr(state.ghAiResponse)}</pre>${state.ghAiExtractedCode ? `<button onclick="applyAiCodeToEditor()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to Active Editor File</button>` : ""}</div>` : ""}</div></div>` : ""}
+        ${state.ghAiModalOpen ? `<div onclick="if(event.target===this){state.ghAiModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-lg max-h-[88vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">✨ AI Code Assistant &amp; Error Fixer</h3><button onclick="state.ghAiModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><textarea id="ghAiPromptInput" rows="3" placeholder="Ask AI to write a feature, explain, or fix this file..." class="w-full bg-[#121024] border border-[#3b3569] rounded-2xl p-3 text-white">${escapeAttr(state.ghAiPrompt || "")}</textarea><div class="flex flex-wrap gap-2"><button onclick="runAiStudioPrompt('custom')" class="ai-pill px-4 py-2.5 rounded-xl font-bold">✨ Ask AI</button>${ab?.errorSummary || ab?.rawLogText || (ab?.compilerErrors || []).length ? `<button onclick="runAiStudioPrompt('fix_build')" class="px-4 py-2.5 rounded-xl bg-rose-500/25 border border-rose-500/40 text-rose-200 font-bold">🛠 Fix Last Build Error</button>` : ""}<button onclick="state.ghAiModalOpen=false; switchPageFromIde('#/settings')" class="px-3 py-2.5 rounded-xl bg-[#27234a] text-slate-300 font-bold">⚙ API Key</button></div>${state.ghAiLoading ? `<div class="py-6 text-center"><span class="spinner"></span> Thinking...</div>` : state.ghAiResponse ? `<div class="bg-[#0d0c18] border border-[#2c2754] rounded-2xl p-3.5 space-y-2.5"><pre class="whitespace-pre-wrap font-mono text-[11px] text-slate-200 max-h-60 overflow-y-auto">${escapeAttr(state.ghAiResponse)}</pre>${state.ghAiExtractedCode ? `<button onclick="applyAiCodeToEditor()" class="w-full btn-purple py-2.5 rounded-xl font-bold">⚡ Apply Code to Active Editor File</button>` : ""}</div>` : ""}</div></div>` : ""}
 
-        <!-- Android Permissions & AdMob Modal -->
         ${state.ghPermsModalOpen ? `<div onclick="if(event.target===this){state.ghPermsModalOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">🛡 Permissions &amp; AdMob</h3><button onclick="state.ghPermsModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><div class="space-y-1.5">${ANDROID_PERMISSIONS.map((p) => `<label class="flex items-center justify-between p-3 rounded-2xl bg-[#121024] border border-[#2c2754] cursor-pointer"><div><b>${p.label}</b><p class="text-[10px] text-slate-400">${p.desc}</p></div><input type="checkbox" ${state.ghPermsSelection?.[p.id] ? "checked" : ""} onchange="state.ghPermsSelection['${p.id}']=this.checked" class="accent-violet-500 w-4 h-4" /></label>`).join("")}</div><div><label class="font-bold text-slate-300">Google AdMob App ID (Optional)</label><input id="ghAdmobIdInp" placeholder="ca-app-pub-3940256099942544~3347511713" class="studio-input w-full mt-1 bg-[#121024] border border-[#3b3569] rounded-2xl px-3.5 py-2 text-white font-mono" /></div><button onclick="applyPermsAndAdmobToRepo()" class="w-full btn-purple py-3.5 rounded-2xl font-bold">✅ Apply to Manifest &amp; Gradle</button></div></div>` : ""}
 
         ${state.ghWizardOpen ? `<div class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3.5 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">⚡ New Activity Wizard</h3><button onclick="state.ghWizardOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div><div><label class="font-bold">Activity Name</label><input id="wizActName" placeholder="ProfileActivity" class="studio-input w-full mt-1 bg-[#121024] border border-[#3b3569] rounded-2xl px-3.5 py-2.5 text-white" /></div><div><label class="font-bold">Package Name</label><input id="wizPkgName" value="${escapeAttr(appCfg.packageName || "com.wevlo.app")}" class="studio-input w-full mt-1 bg-[#121024] border border-[#3b3569] rounded-2xl px-3.5 py-2.5 text-white" /></div><button onclick="confirmCreateActivityWizard()" class="w-full btn-purple py-3.5 rounded-2xl font-bold text-sm">Create Activity + XML</button></div></div>` : ""}
         ${state.ghLibModalOpen ? `<div class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md max-h-[85vh] overflow-y-auto rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3 animate-slide-up text-xs"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-base">📦 Gradle Library Manager</h3><button onclick="state.ghLibModalOpen=false; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>${ANDROID_LIBRARIES.map((lib) => { const coord = lib.impl.split("\n")[0].match(/['"]([^'"]+)['"]/)?.[1] || lib.impl.split("\n")[0]; const added = (state.ghGradleFileText || "").includes(coord); return `<div class="p-3.5 rounded-2xl bg-[#121024] border border-[#2c2754] flex items-center justify-between gap-2"><div><p class="font-bold text-white">${lib.name}</p><p class="text-[11px] text-slate-400">${lib.desc}</p></div><button onclick="addGradleLibrary('${lib.id}')" class="px-3.5 py-2 rounded-xl font-bold shrink-0 ${added ? "bg-emerald-500/20 text-emerald-300" : "btn-purple"}">${added ? "✓ Added" : "+ Add"}</button></div>`; }).join("")}</div></div>` : ""}
-        ${state.ghItemMenu ? `<div onclick="if(event.target===this){state.ghItemMenu=null; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-sm rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-2 animate-slide-up text-xs font-bold"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center pb-1"><span class="truncate text-purple-300">${escapeAttr(state.ghItemMenu.path)}</span><button onclick="state.ghItemMenu=null; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>${state.ghItemMenu.type === "folder" ? `<button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="openGhNewFileModal(this.dataset.path + '/')" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">+ New file in this folder</button><label class="block w-full text-left p-3.5 rounded-2xl bg-[#242047] cursor-pointer">↑ Upload files into this folder<input type="file" multiple class="hidden" data-prefix="${escapeAttr(state.ghItemMenu.path)}" onchange="uploadFilesToCurrentRepo(event, this.dataset.prefix)" /></label>` : `<button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="state.ghItemMenu=null; openGhIdeFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">Open in Editor</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="renameGhRepoFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">✎ Rename / Move</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="duplicateGhRepoFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">⧉ Duplicate File</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="downloadSingleGhFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047] text-emerald-300">⬇ Download File</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="deleteGhRepoFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-rose-500/20 text-rose-300">Delete from GitHub</button>`}<button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="navigator.clipboard?.writeText(this.dataset.path); state.ghItemMenu=null; render(); showToast('Copied!','success')" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">Copy path</button></div></div>` : ""}
+        ${state.ghItemMenu ? `<div onclick="if(event.target===this){state.ghItemMenu=null; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-sm rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-2 animate-slide-up text-xs font-bold"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center pb-1"><span class="truncate text-purple-300">${escapeAttr(state.ghItemMenu.path)}</span><button onclick="state.ghItemMenu=null; render()" class="p-2 rounded-full bg-[#2a254d]"><i data-lucide="x" class="w-4 h-4"></i></button></div>${state.ghItemMenu.type === "folder" ? `<button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="openGhNewFileModal(this.dataset.path + '/')" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">+ New file in this folder</button><label class="block w-full text-left p-3.5 rounded-2xl bg-[#242047] cursor-pointer">↑ Upload files into this folder<input type="file" multiple class="hidden" data-prefix="${escapeAttr(state.ghItemMenu.path)}" onchange="uploadFilesToCurrentRepo(event, this.dataset.prefix)" /></label><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="state.ghItemMenu=null; exportGhRepoAsZip(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047] text-emerald-300">📦 Export Folder (.zip)</button>` : `<button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="state.ghItemMenu=null; openGhIdeFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">Open in Editor</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="renameGhRepoFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">✎ Rename / Move</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="duplicateGhRepoFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">⧉ Duplicate File</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="downloadSingleGhFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-[#242047] text-emerald-300">⬇ Download File</button><button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="deleteGhRepoFile(this.dataset.path)" class="w-full text-left p-3.5 rounded-2xl bg-rose-500/20 text-rose-300">Delete from GitHub</button>`}<button data-path="${escapeAttr(state.ghItemMenu.path)}" onclick="navigator.clipboard?.writeText(this.dataset.path); state.ghItemMenu=null; render(); showToast('Copied!','success')" class="w-full text-left p-3.5 rounded-2xl bg-[#242047]">Copy path</button></div></div>` : ""}
         ${state.ghTaskPickerOpen ? `<div onclick="if(event.target===this){state.ghTaskPickerOpen=false; render()}" class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1c1936] border border-[#342f61] w-full sm:max-w-md rounded-t-[30px] sm:rounded-3xl p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-2 animate-slide-up"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden mb-2"></div>${gradleTasks.map(([t, d]) => `<button onclick="state.ghGradleTask='${t}'; state.ghTaskPickerOpen=false; render()" class="w-full text-left p-4 rounded-2xl ${state.ghGradleTask === t ? "bg-purple-600/30 border border-purple-500" : "hover:bg-white/5"}"><p class="font-extrabold text-sm text-white">${t}</p><p class="text-xs text-slate-400">${d}</p></button>`).join("")}</div></div>` : ""}
         ${state.ghNewFileModalOpen ? `<div class="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-3"><div class="bg-[#1b1833] border border-[#342f61] w-full sm:max-w-md rounded-t-[30px] sm:rounded-[26px] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 animate-slide-up"><div class="w-10 h-1 bg-slate-600 rounded-full mx-auto sm:hidden"></div><div class="flex justify-between items-center"><h3 class="font-extrabold text-lg text-white">New file</h3><button onclick="state.ghNewFileModalOpen=false; render()" class="w-8 h-8 rounded-full bg-[#2a254d] flex items-center justify-center"><i data-lucide="x" class="w-4 h-4"></i></button></div><div><label class="text-xs text-slate-400">File path (folders separated by /)</label><input id="ghNewFilePathInput" value="${escapeAttr(state.ghNewFilePrefix || "")}" placeholder="lib/screens/chat_screen.dart" class="studio-input w-full mt-1.5 bg-[#121024] border border-[#3b3569] rounded-2xl px-4 py-3 text-sm text-white focus:outline-none" /></div><div class="grid grid-cols-2 gap-3"><button onclick="state.ghNewFileModalOpen=false; render()" class="py-3 rounded-2xl bg-[#2a254d] font-bold text-sm">Cancel</button><button onclick="createGhNewFileConfirm()" class="py-3 rounded-2xl btn-purple font-bold text-sm">Create</button></div></div></div>` : ""}
       </div>`;
