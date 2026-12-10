@@ -182,6 +182,20 @@ body {
   box-shadow: 0 10px 24px rgba(109, 40, 217, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
+/* Cursor AI Markdown Code Block */
+.cursor-md-pre {
+  background: #0b0916;
+  border: 1px solid rgba(139, 92, 246, 0.28);
+  color: #e2e8f0;
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 /* Comfortable Mobile Inputs (Prevent iOS auto-zoom) */
 .studio-input {
   min-height: 46px;
@@ -411,4 +425,4 @@ body {
 
 .animate-slide-up {
   animation: slideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}// Created with Wevlo Studio
+}
