@@ -1,6 +1,6 @@
-// ====================================================================
-// WEVLO CORE PRO ENGINE (REAL TEMPLATES + JSZIP EXPORT + BACKUP/RESTORE)
-// ====================================================================
+// === START: wevlo-pro-engine.js ===
+// WEVLO CORE PRO ENGINE (TEMPLATES + SINGLE/ALL PROJECT ZIP EXPORT + ANDROID ZIP + BACKUP)
+
 const WEVLO_TEMPLATES = {
   java_native: { name: "Java Native Pro", desc: "Complete Java Android project with OTA update" },
   webview_pro: { name: "WebView Pro", desc: "Pull-to-refresh, File Upload & offline support" },
@@ -173,55 +173,89 @@ function rst(){c=0;localStorage.setItem("tasbih_c",0);document.getElementById("c
 window.WEVLO_TEMPLATES = WEVLO_TEMPLATES;
 window.WEVLO_WEB_TEMPLATES = WEVLO_WEB_TEMPLATES;
 
-async function exportFullAndroidZip() {
-  if (typeof JSZip === "undefined") {
-    alert("JSZip loading...");
-    return;
+function addProjectToZipFolder(zipFolder, proj, includeAndroid = true) {
+  const pkg = proj.pkgName || "com.wevlo.app";
+  const pkgPath = pkg.replace(/\./g, "/");
+  const appName = proj.appName || proj.name || "WevloApp";
+  const verName = proj.versionName || "1.0.0";
+  const verCode = proj.versionCode || 1;
+
+  let htmlBody = proj.html || "";
+  let cssBody = proj.css || "";
+  let jsBody = proj.js || "";
+
+  if (Array.isArray(proj.files) && proj.files.length > 0) {
+    const hFile = proj.files.find((f) => f.name === "index.html") || proj.files.find((f) => f.name.endsWith(".html"));
+    if (hFile) htmlBody = hFile.content || "";
+    const cFiles = proj.files.filter((f) => f.name.endsWith(".css"));
+    if (cFiles.length) cssBody = cFiles.map((f) => f.content || "").join("\n");
+    const jFiles = proj.files.filter((f) => f.name.endsWith(".js"));
+    if (jFiles.length) jsBody = jFiles.map((f) => f.content || "").join("\n");
+    proj.files.forEach((f) => zipFolder.file((includeAndroid ? "www/" : "") + f.name, f.content || ""));
+  } else {
+    if (!includeAndroid) {
+      zipFolder.file("index.html", htmlBody);
+      zipFolder.file("styles.css", cssBody);
+      zipFolder.file("script.js", jsBody);
+    }
   }
+
+  if (!includeAndroid) return;
+
+  const fullHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"><title>${appName}</title><style>${cssBody}</style></head><body>${htmlBody}<script>${jsBody}<\/script></body></html>`;
+
+  zipFolder.file("version.json", JSON.stringify({ versionCode: verCode, versionName: verName, appName }, null, 2));
+  if (!Array.isArray(proj.files) || !proj.files.length) zipFolder.file("www/index.html", fullHtml);
+  zipFolder.file(
+    `app/src/main/java/${pkgPath}/MainActivity.java`,
+    `package ${pkg};\nimport android.app.Activity;\nimport android.os.Bundle;\nimport android.webkit.WebView;\npublic class MainActivity extends Activity {\n  @Override protected void onCreate(Bundle b) {\n    super.onCreate(b);\n    WebView w = new WebView(this);\n    w.getSettings().setJavaScriptEnabled(true);\n    w.getSettings().setDomStorageEnabled(true);\n    w.loadUrl("file:///android_asset/index.html");\n    setContentView(w);\n  }\n}`
+  );
+  zipFolder.file("app/src/main/assets/index.html", fullHtml);
+  zipFolder.file(
+    "app/src/main/AndroidManifest.xml",
+    `<?xml version="1.0" encoding="utf-8"?><manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><application android:label="${appName}" android:usesCleartextTraffic="true"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>`
+  );
+  zipFolder.file(
+    "app/build.gradle",
+    `plugins { id 'com.android.application' }\nandroid {\n  namespace '${pkg}'\n  compileSdk 34\n  defaultConfig { applicationId "${pkg}"; minSdk 24; targetSdk 34; versionCode ${verCode}; versionName "${verName}" }\n  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }\n}`
+  );
+  zipFolder.file("build.gradle", `plugins { id 'com.android.application' version '8.5.2' apply false }`);
+  zipFolder.file("gradle.properties", `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true`);
+  zipFolder.file("settings.gradle", `pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}\ndependencyResolutionManagement{repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS);repositories{google();mavenCentral()}}\nrootProject.name = "${appName.replace(/[^a-zA-Z0-9_-]/g, "") || "WevloApp"}"\ninclude ':app'`);
+}
+
+async function ensureJSZipGlobal() {
+  if (typeof JSZip !== "undefined") return JSZip;
+  await new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js";
+    s.onload = res;
+    s.onerror = rej;
+    document.head.appendChild(s);
+  });
+  return window.JSZip;
+}
+
+function triggerZipDownload(blob, fileName) {
+  if (typeof saveAs === "function") {
+    saveAs(blob, fileName);
+  } else {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName;
+    a.click();
+  }
+}
+
+// Export 1 project (as Android Studio ZIP or clean Web files ZIP)
+async function exportFullAndroidZip(projId = null, includeAndroid = true) {
+  await ensureJSZipGlobal();
   const zip = new JSZip();
   const st = window.state;
-  const activeProj = st?.projects?.find((p) => p.id === st.activeProjectId) || st?.projects?.[0];
+  const activeProj = (projId && st?.projects?.find((p) => p.id === projId)) || st?.projects?.find((p) => p.id === st.activeProjectId) || st?.projects?.[0];
 
   if (activeProj) {
-    const pkg = activeProj.pkgName || "com.wevlo.app";
-    const pkgPath = pkg.replace(/\./g, "/");
-    const appName = activeProj.appName || activeProj.name || "WevloApp";
-    const verName = activeProj.versionName || "1.0.0";
-    const verCode = activeProj.versionCode || 1;
-
-    let htmlBody = activeProj.html || "";
-    let cssBody = activeProj.css || "";
-    let jsBody = activeProj.js || "";
-    if (Array.isArray(activeProj.files) && activeProj.files.length > 0) {
-      const hFile = activeProj.files.find((f) => f.name === "index.html") || activeProj.files.find((f) => f.name.endsWith(".html"));
-      if (hFile) htmlBody = hFile.content || "";
-      const cFiles = activeProj.files.filter((f) => f.name.endsWith(".css"));
-      if (cFiles.length) cssBody = cFiles.map((f) => f.content || "").join("\n");
-      const jFiles = activeProj.files.filter((f) => f.name.endsWith(".js"));
-      if (jFiles.length) jsBody = jFiles.map((f) => f.content || "").join("\n");
-      activeProj.files.forEach((f) => zip.file("www/" + f.name, f.content || ""));
-    }
-
-    const fullHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"><title>${appName}</title><style>${cssBody}</style></head><body>${htmlBody}<script>${jsBody}<\/script></body></html>`;
-
-    zip.file("version.json", JSON.stringify({ versionCode: verCode, versionName: verName, appName }, null, 2));
-    if (!Array.isArray(activeProj.files) || !activeProj.files.length) zip.file("www/index.html", fullHtml);
-    zip.file(
-      `app/src/main/java/${pkgPath}/MainActivity.java`,
-      `package ${pkg};\nimport android.app.Activity;\nimport android.os.Bundle;\nimport android.webkit.WebView;\npublic class MainActivity extends Activity {\n  @Override protected void onCreate(Bundle b) {\n    super.onCreate(b);\n    WebView w = new WebView(this);\n    w.getSettings().setJavaScriptEnabled(true);\n    w.getSettings().setDomStorageEnabled(true);\n    w.loadUrl("file:///android_asset/index.html");\n    setContentView(w);\n  }\n}`
-    );
-    zip.file("app/src/main/assets/index.html", fullHtml);
-    zip.file(
-      "app/src/main/AndroidManifest.xml",
-      `<?xml version="1.0" encoding="utf-8"?><manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.INTERNET"/><application android:label="${appName}" android:usesCleartextTraffic="true"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>`
-    );
-    zip.file(
-      "app/build.gradle",
-      `plugins { id 'com.android.application' }\nandroid {\n  namespace '${pkg}'\n  compileSdk 34\n  defaultConfig { applicationId "${pkg}"; minSdk 24; targetSdk 34; versionCode ${verCode}; versionName "${verName}" }\n  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }\n}`
-    );
-    zip.file("build.gradle", `plugins { id 'com.android.application' version '8.5.2' apply false }`);
-    zip.file("gradle.properties", `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true`);
-    zip.file("settings.gradle", `pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}\ndependencyResolutionManagement{repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS);repositories{google();mavenCentral()}}\nrootProject.name = "${appName.replace(/[^a-zA-Z0-9_-]/g, "") || "WevloApp"}"\ninclude ':app'`);
+    addProjectToZipFolder(zip, activeProj, includeAndroid);
   } else {
     zip.file("app/src/main/java/com/wevlo/app/MainActivity.java", "package com.wevlo.app;\nimport android.app.Activity;\npublic class MainActivity extends Activity {}");
     zip.file("app/src/main/AndroidManifest.xml", '<?xml version="1.0" encoding="utf-8"?><manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="WevloApp"></application></manifest>');
@@ -230,8 +264,39 @@ async function exportFullAndroidZip() {
   }
 
   const blob = await zip.generateAsync({ type: "blob" });
-  saveAs(blob, `${(activeProj?.name || "wevlo_android_project").toLowerCase().replace(/[^a-z0-9]/g, "_")}.zip`);
-  if (window.showToast) window.showToast("✔ সম্পূর্ণ Android Studio Project (.ZIP) ডাউনলোড হয়েছে!", "success");
+  const slug = (activeProj?.name || "wevlo_project").toLowerCase().replace(/[^a-z0-9]/g, "_");
+  triggerZipDownload(blob, `${slug}${includeAndroid ? "_android" : "_web"}.zip`);
+  window.showToast?.(`✔ "${activeProj?.name || "Project"}" (.ZIP) ডাউনলোড হয়েছে!`, "success");
+}
+
+async function exportSingleProjectZip(projId = null) {
+  return exportFullAndroidZip(projId, true);
+}
+
+// Export ALL local projects into ONE Master ZIP
+async function exportAllProjectsZip() {
+  const st = window.state;
+  const projects = st?.projects || [];
+  if (!projects.length) {
+    return window.showToast?.("কোনো লোকাল প্রজেক্ট নেই!", "error");
+  }
+  await ensureJSZipGlobal();
+  const zip = new JSZip();
+  const usedNames = new Set();
+
+  projects.forEach((proj, idx) => {
+    let folderName = (proj.name || `project_${idx + 1}`).trim().replace(/[^a-zA-Z0-9._-]/g, "_") || `project_${idx + 1}`;
+    if (usedNames.has(folderName)) folderName = `${folderName}_${idx + 1}`;
+    usedNames.add(folderName);
+    const sub = zip.folder(folderName);
+    addProjectToZipFolder(sub, proj, true);
+  });
+
+  zip.file("wevlo-projects-manifest.json", JSON.stringify({ exportedAt: new Date().toISOString(), count: projects.length, projects: projects.map((p) => ({ id: p.id, name: p.name, type: p.type, pkgName: p.pkgName })) }, null, 2));
+
+  const blob = await zip.generateAsync({ type: "blob" });
+  triggerZipDownload(blob, `wevlo-all-projects-${new Date().toISOString().slice(0, 10)}.zip`);
+  window.showToast?.(`✔ সব ${projects.length}টি প্রজেক্ট একসাথে .ZIP হিসেবে ডাউনলোড হয়েছে!`, "success");
 }
 
 function exportStudioBackupJson() {
@@ -317,7 +382,10 @@ function openTemplateSelectorModal() {
 }
 
 window.exportFullAndroidZip = exportFullAndroidZip;
+window.exportSingleProjectZip = exportSingleProjectZip;
+window.exportAllProjectsZip = exportAllProjectsZip;
 window.exportStudioBackupJson = exportStudioBackupJson;
 window.importStudioBackupJson = importStudioBackupJson;
 window.openCloudBuildTerminal = openCloudBuildTerminal;
-window.openTemplateSelectorModal = openTemplateSelectorModal;// Created with Wevlo Studio
+window.openTemplateSelectorModal = openTemplateSelectorModal;
+// === END OF FILE: wevlo-pro-engine.js ===
