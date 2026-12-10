@@ -1,5 +1,5 @@
-// === START OF FILE: ai-studio.js ===
-// Cursor-Style Autonomous AI Agent & Composer (Autopilot + Voice Mic + Clean File Diffs + 1-Tap Build)
+// === START OF FILE: ai-studio.js — PART 1 OF 2 ===
+// Cursor-Style Autonomous AI Agent & Composer (Full Context + Anti-White-Screen Auto-Sanitizer + Voice + Autopilot)
 
 import {
   AI_PROVIDERS,
@@ -12,7 +12,7 @@ import {
   formatAiMarkdownSafe,
   getCursorSystemPrompt
 } from "./studio-tools.js";
-import { generateWorkflowYaml, detectFramework } from "./gradle-analyzer.js";
+import { generateWorkflowYaml, detectFramework, DEFAULT_ANDROID_TEMPLATES } from "./gradle-analyzer.js";
 import { buildConsoleInjectedHtml } from "./ide-editors.js";
 
 function toBase64Utf8(str) {
@@ -81,6 +81,102 @@ function saveAiChats(state) {
   } catch {}
 }
 
+// ======================================================
+// Anti-White-Screen Auto-Sanitizer before GitHub Push
+// ======================================================
+function sanitizeGeneratedAndroidFiles(rawFiles = []) {
+  const map = new Map();
+  rawFiles.forEach((f) => map.set(f.path.replace(/^\/+/, ""), f.content || ""));
+
+  const paths = Array.from(map.keys());
+  const isAndroidJavaOrKt = paths.some((p) => p.includes("app/build.gradle") || p.endsWith(".java") || p.endsWith(".kt"));
+  if (!isAndroidJavaOrKt) return rawFiles;
+
+  // 1. Detect package name from MainActivity or app/build.gradle
+  let pkg = "com.wevlo.app";
+  const mainActPath = paths.find((p) => /MainActivity\.(java|kt)$/.test(p));
+  if (mainActPath) {
+    const pkgM = (map.get(mainActPath) || "").match(/^\s*package\s+([a-zA-Z0-9_.]+)/m);
+    if (pkgM) pkg = pkgM[1];
+  } else if (map.has("app/build.gradle")) {
+    const nsM = map.get("app/build.gradle").match(/namespace\s+['"]([^'"]+)['"]/);
+    if (nsM) pkg = nsM[1];
+  }
+
+  // Ensure MainActivity path matches its package declaration
+  if (mainActPath) {
+    const expectedPrefix = `app/src/main/java/${pkg.replace(/\./g, "/")}/`;
+    const fileName = mainActPath.split("/").pop();
+    const expectedPath = expectedPrefix + fileName;
+    if (mainActPath !== expectedPath && !mainActPath.includes("android/app/")) {
+      const code = map.get(mainActPath);
+      map.delete(mainActPath);
+      map.set(expectedPath, code);
+    }
+  }
+
+  // 2. Ensure core Gradle files exist
+  if (!map.has("settings.gradle") && !map.has("settings.gradle.kts")) {
+    map.set("settings.gradle", DEFAULT_ANDROID_TEMPLATES["settings.gradle"]);
+  }
+  if (!map.has("build.gradle") && !map.has("build.gradle.kts")) {
+    map.set("build.gradle", DEFAULT_ANDROID_TEMPLATES["build.gradle"]);
+  }
+  if (!map.has("gradle.properties")) {
+    map.set("gradle.properties", DEFAULT_ANDROID_TEMPLATES["gradle.properties"]);
+  }
+
+  // 3. Ensure app/build.gradle has matching namespace/applicationId + AppCompat/Material if used
+  const usesAppCompat = Array.from(map.values()).some((c) => /AppCompatActivity|androidx\.appcompat|com\.google\.android\.material/.test(c));
+  let appGradle = map.get("app/build.gradle") || DEFAULT_ANDROID_TEMPLATES["app/build.gradle"];
+  appGradle = appGradle.replace(/namespace\s+['"][^'"]+['"]/, `namespace '${pkg}'`);
+  appGradle = appGradle.replace(/applicationId\s+["'][^"']+["']/, `applicationId "${pkg}"`);
+  if (usesAppCompat) {
+    if (!appGradle.includes("androidx.appcompat:appcompat")) {
+      const dep = "    implementation 'androidx.appcompat:appcompat:1.7.0'\n    implementation 'com.google.android.material:material:1.12.0'";
+      appGradle = appGradle.includes("dependencies {")
+        ? appGradle.replace("dependencies {", `dependencies {\n${dep}`)
+        : appGradle + `\ndependencies {\n${dep}\n}\n`;
+    }
+  }
+  map.set("app/build.gradle", appGradle);
+
+  // 4. Fix Manifest theme if AppCompatActivity is used (prevents instant blank/crash!)
+  let manifest = map.get("app/src/main/AndroidManifest.xml") || DEFAULT_ANDROID_TEMPLATES["app/src/main/AndroidManifest.xml"];
+  if (usesAppCompat && manifest.includes("Theme.DeviceDefault")) {
+    manifest = manifest.replace(/@android:style\/Theme\.DeviceDefault[^\s"']*/g, "@style/Theme.MaterialComponents.DayNight.NoActionBar");
+  }
+  if (!manifest.includes("android:exported")) {
+    manifest = manifest.replace("<activity", '<activity android:exported="true"');
+  }
+  map.set("app/src/main/AndroidManifest.xml", manifest);
+
+  // 5. Fix missing app/src/main/assets/index.html if MainActivity loads file:///android_asset/index.html
+  const allJavaTxt = Array.from(map.values()).join("\n");
+  if (allJavaTxt.includes("android_asset/index.html") && !map.has("app/src/main/assets/index.html")) {
+    const rootHtml = map.get("index.html") || map.get("www/index.html") || map.get("assets/index.html");
+    if (rootHtml) {
+      let inlined = rootHtml;
+      const css = map.get("styles.css") || map.get("style.css") || "";
+      const js = map.get("script.js") || map.get("app.js") || "";
+      if (css && !inlined.includes(css)) inlined = inlined.replace("</head>", `<style>${css}</style></head>`);
+      if (js && !inlined.includes(js)) inlined = inlined.replace("</body>", `<script>${js}</script></body>`);
+      map.set("app/src/main/assets/index.html", inlined);
+    }
+  }
+
+  // 6. Ensure strings.xml if @string/app_name is referenced
+  if (manifest.includes("@string/app_name") && !map.has("app/src/main/res/values/strings.xml")) {
+    map.set("app/src/main/res/values/strings.xml", `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">Wevlo App</string>\n</resources>`);
+  }
+
+  return Array.from(map.entries()).map(([path, content]) => ({
+    path,
+    content,
+    lines: content.split("\n").length
+  }));
+}
+
 async function gatherProjectContextText({ state, ghFetch }) {
   const mode = state.aiContextMode || "builder";
   if (mode === "web") {
@@ -95,12 +191,12 @@ async function gatherProjectContextText({ state, ghFetch }) {
             { name: "script.js", content: proj.js || "" }
           ];
     const parts = [`[ACTIVE WEB PROJECT: "${proj.name}" (type: ${proj.type})]`];
-    for (const f of files.slice(0, 10)) {
-      parts.push(`===FILE: ${f.name}===\n${(f.content || "").slice(0, 5000)}\n===END_FILE===`);
+    for (const f of files.slice(0, 12)) {
+      parts.push(`===FILE: ${f.name}===\n${(f.content || "").slice(0, 8000)}\n===END_FILE===`);
     }
     const jsErrs = [...(state.edConsoleLogs || []), ...(state.previewConsoleLogs || [])]
       .filter((l) => l.level === "error")
-      .slice(-8);
+      .slice(-10);
     if (jsErrs.length) {
       parts.push(`[RUNTIME JS CONSOLE ERRORS]\n${jsErrs.map((e) => e.text).join("\n")}`);
     }
@@ -114,33 +210,43 @@ async function gatherProjectContextText({ state, ghFetch }) {
     if (!tree.length) {
       try {
         const tRes = await ghFetch(`/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
-        tree = (tRes.tree || []).filter((t) => t.type === "blob").slice(0, 180);
+        tree = (tRes.tree || []).filter((t) => t.type === "blob").slice(0, 200);
         state.ghTreeFiles = tree;
       } catch {}
     }
 
     const parts = [
       `[ACTIVE GITHUB REPOSITORY: ${repo} (branch: ${branch})]`,
-      `FILE TREE (${tree.length} files):\n${tree.slice(0, 60).map((t) => "- " + t.path).join("\n")}`
+      `FILE TREE (${tree.length} files):\n${tree.slice(0, 80).map((t) => "- " + t.path).join("\n")}`
     ];
 
+    const mainAct = tree.find((t) => /MainActivity\.(java|kt)$/.test(t.path))?.path;
+    const layoutXml = tree.find((t) => t.path.endsWith("res/layout/activity_main.xml"))?.path;
+    const assetsHtml = tree.find((t) => t.path.endsWith("assets/index.html"))?.path;
     const targetPaths = [
       state.ghIdeActivePath,
+      mainAct,
+      layoutXml,
+      assetsHtml,
       "app/build.gradle",
       "app/build.gradle.kts",
       "app/src/main/AndroidManifest.xml",
-      "app/src/main/java/com/wevlo/app/MainActivity.java",
+      "app/src/main/res/values/strings.xml",
       "pubspec.yaml",
       "lib/main.dart",
       "main.py"
     ].filter(Boolean);
 
-    const uniquePaths = Array.from(new Set(targetPaths)).filter((p) => tree.some((t) => t.path === p)).slice(0, 5);
+    const uniquePaths = Array.from(new Set(targetPaths)).filter((p) => tree.some((t) => t.path === p)).slice(0, 8);
     for (const p of uniquePaths) {
       try {
         const res = await ghFetch(`/repos/${repo}/contents/${p}?ref=${encodeURIComponent(branch)}`);
         const txt = fromBase64Utf8(res.content || "");
-        parts.push(`===FILE: ${p}===\n${txt.slice(0, 3500)}\n===END_FILE===`);
+        if (p.endsWith("build.gradle") || p.endsWith("build.gradle.kts")) {
+          const nsM = txt.match(/namespace\s*(?:=|\s)\s*['"]([^'"]+)['"]/);
+          if (nsM) parts.unshift(`REQUIRED PACKAGE NAME / NAMESPACE: ${nsM[1]}`);
+        }
+        parts.push(`===FILE: ${p}===\n${txt.slice(0, 6000)}\n===END_FILE===`);
       } catch {}
     }
 
@@ -148,7 +254,7 @@ async function gatherProjectContextText({ state, ghFetch }) {
       parts.push(
         `[LATEST GITHUB BUILD ERROR]\n${state.activeBuild.errorSummary || ""}\n${(state.activeBuild.compilerErrors || [])
           .map((e) => `${e.file}:${e.line} - ${e.message}`)
-          .join("\n")}\n${(state.activeBuild.rawLogText || "").slice(-2500)}`
+          .join("\n")}\n${(state.activeBuild.rawLogText || "").slice(-3500)}`
       );
     }
     return parts.join("\n\n");
@@ -156,6 +262,8 @@ async function gatherProjectContextText({ state, ghFetch }) {
 
   return "";
 }
+// === END OF FILE: ai-studio.js — PART 1 OF 2 ===
+// === START OF FILE: ai-studio.js — PART 2 OF 2 ===
 
 function applyFilesToWebProjectInternal({ state, saveProjects, files, preferNew = false, suggestedName = "" }) {
   const curProj = state.projects.find((p) => p.id === state.activeProjectId);
@@ -316,7 +424,7 @@ export function bindAiStudioHandlers(ctx) {
     if (last && last.role === "assistant" && last.streaming) {
       last.streaming = false;
       const parsed = parseAiAgentResponse(last.text);
-      last.files = parsed.files;
+      last.files = sanitizeGeneratedAndroidFiles(parsed.files);
       last.displayText = parsed.summaryText;
     }
     saveAiChats(state);
@@ -395,7 +503,7 @@ export function bindAiStudioHandlers(ctx) {
             const liveEl = document.getElementById(`aiLiveMsg_${idx}`);
             const statusEl = document.getElementById(`aiLiveFileBadge_${idx}`);
             if (liveEl) {
-              liveEl.innerHTML = formatAiMarkdownSafe(parsed.summaryText || "Thinking & planning...");
+              liveEl.innerHTML = formatAiMarkdownSafe(parsed.summaryText || "Thinking & architecting complete app...");
             }
             if (statusEl) {
               if (parsed.streamingFile) {
@@ -403,7 +511,7 @@ export function bindAiStudioHandlers(ctx) {
                 statusEl.textContent = `⚡ Writing ${parsed.streamingFile}...`;
               } else if (parsed.files.length) {
                 statusEl.classList.remove("hidden");
-                statusEl.textContent = `✓ Prepared ${parsed.files.length} file(s)...`;
+                statusEl.textContent = `✓ Prepared ${parsed.files.length} complete file(s)...`;
               }
             }
             scrollBottom();
@@ -417,24 +525,21 @@ export function bindAiStudioHandlers(ctx) {
       assistantMsg.streamingFile = "";
       const finalParsed = parseAiAgentResponse(assistantMsg.text);
       assistantMsg.displayText = finalParsed.summaryText;
-      assistantMsg.files = finalParsed.files;
+      assistantMsg.files = sanitizeGeneratedAndroidFiles(finalParsed.files);
 
-      // Full Autopilot Execution!
-      if (state.aiAutopilot && finalParsed.files.length > 0) {
-        const isWebOnly = finalParsed.files.every((f) => /\.(html|css|js|json|md|svg)$/i.test(f.path) && !f.path.includes("capacitor.config"));
+      if (state.aiAutopilot && assistantMsg.files.length > 0) {
+        const isWebOnly = assistantMsg.files.every((f) => /\.(html|css|js|json|md|svg)$/i.test(f.path) && !f.path.includes("capacitor.config"));
         if (isWebOnly && state.aiContextMode !== "github") {
           const appliedProj = applyFilesToWebProjectInternal({
             state,
             saveProjects,
-            files: finalParsed.files,
+            files: assistantMsg.files,
             preferNew: state.aiContextMode === "builder",
             suggestedName: text.slice(0, 22)
           });
           assistantMsg.autoAppliedProjectId = appliedProj.id;
           assistantMsg.autoAppliedProjectName = appliedProj.name;
           showToast(`🤖 Autopilot: "${appliedProj.name}" তৈরি ও আপডেট হয়েছে!`, "success");
-        } else if (state.aiContextMode === "github" && state.githubToken && state.selectedGhRepo) {
-          assistantMsg.readyForAutoPush = true;
         }
       }
     } catch (err) {
@@ -504,8 +609,9 @@ export function bindAiStudioHandlers(ctx) {
       return navigate("#/github-build");
     }
     const chat = getActiveChat();
-    const files = chat.messages[msgIdx]?.files || [];
-    if (!files.length) return showToast("No files found!", "error");
+    const rawFiles = chat.messages[msgIdx]?.files || [];
+    if (!rawFiles.length) return showToast("No files found!", "error");
+    const files = sanitizeGeneratedAndroidFiles(rawFiles);
 
     let repoFull = state.selectedGhRepo;
     let branch = state.ghBranch || "main";
@@ -572,7 +678,7 @@ export function bindAiStudioHandlers(ctx) {
       navigate("#/github-build");
       await window.refreshGhTree?.();
       if (autoTriggerBuild) {
-        setTimeout(() => window.startPersistentIdeBuild?.(), 350);
+        setTimeout(() => window.startPersistentIdeBuild?.(0), 350);
       }
     } catch (e) {
       showToast("Push failed: " + e.message, "error");
@@ -619,20 +725,19 @@ export function renderAiStudioPage(ctx) {
 
   const starters = [
     ["💎 AI SaaS / Todo Web App", "একটি সুন্দর Dark Glassmorphism Todo & Habit Tracker Web App বানাও (index.html, styles.css, script.js সহ, LocalStorage save থাকবে)।"],
-    ["☕ Full Android Java App", "একটি সম্পূর্ণ Android Java Notes & Expense App তৈরি করো (XML লেআউট, Material কার্ড ও Gradle সহ)।"],
+    ["☕ Full Android Java App", "একটি সম্পূর্ণ Android Java Notes & Expense App তৈরি করো (সুন্দর XML লেআউট, Material কার্ড ও Gradle সহ যেন সাদা স্ক্রিন না আসে)।"],
     ["🐦 Flutter Material 3 App", "একটি আধুনিক Flutter Water Reminder & Tracker App বানিয়ে দাও (pubspec.yaml ও lib/main.dart সহ)।"],
     ["🛠 Auto-Fix All Bugs", "আমার বর্তমান প্রোজেক্টের সব কোড ও এরর চেক করে সব বাগ ফিক্স করে আপডেটেড ফাইলগুলো দাও।"]
   ];
 
   return `
     <div class="h-[100dvh] w-full flex flex-col bg-[#0c0a18] text-slate-100 relative overflow-hidden">
-      <!-- Cursor AI Composer Topbar -->
       <div class="bg-[#16132c] px-3 h-14 flex items-center justify-between border-b border-[#2b264e] shrink-0 gap-2">
         <div class="flex items-center gap-1.5 min-w-0">
           <button onclick="navigate('#/')" title="Back" class="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
           <button onclick="state.aiHistoryDrawerOpen=true; render()" title="History" class="p-2 rounded-xl bg-[#27234a] active:scale-95 transition"><i data-lucide="menu" class="w-4 h-4 text-purple-200"></i></button>
           <div class="min-w-0 pl-1">
-            <p class="font-extrabold text-sm truncate flex items-center gap-1.5">⚡ Cursor AI <span class="text-[9px] px-1.5 py-0.5 rounded-full bg-violet-600/30 text-purple-200 border border-violet-500/40">AGENT</span></p>
+            <p class="font-extrabold text-sm truncate flex items-center gap-1.5">⚡ Cursor AI <span class="text-[9px] px-1.5 py-0.5 rounded-full bg-violet-600/30 text-purple-200 border border-violet-500/40">PRO</span></p>
             <p class="text-[10px] text-purple-300 font-mono truncate">${escHtml(curModel)}</p>
           </div>
         </div>
@@ -649,7 +754,6 @@ export function renderAiStudioPage(ctx) {
         </div>
       </div>
 
-      <!-- Scope Context Mode Bar -->
       <div class="bg-[#131026] px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[#252142] text-[11px] font-bold shrink-0">
         <button onclick="state.aiContextMode='builder'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "builder" ? "btn-purple" : "bg-[#221e42] text-slate-300"}">🚀 New App</button>
         <button ${activeWebProj ? "" : "disabled"} onclick="state.aiContextMode='web'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "web" ? "btn-purple" : "bg-[#221e42] text-slate-300"} ${activeWebProj ? "" : "opacity-40"}">📁 Edit Web: ${escHtml(activeWebProj?.name || "None")}</button>
@@ -657,7 +761,6 @@ export function renderAiStudioPage(ctx) {
         <button onclick="state.aiContextMode='chat'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "chat" ? "btn-purple" : "bg-[#221e42] text-slate-300"}">💬 Ask AI</button>
       </div>
 
-      <!-- Live Messages Area -->
       <div id="aiChatMessagesBox" class="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-4">
         ${
           !aiCfg.apiKey
@@ -684,7 +787,7 @@ export function renderAiStudioPage(ctx) {
                 <div class="w-16 h-16 rounded-3xl ai-pill mx-auto flex items-center justify-center shadow-2xl"><i data-lucide="sparkles" class="w-8 h-8"></i></div>
                 <div class="space-y-1.5">
                   <h2 class="text-xl font-extrabold text-white">Wevlo Cursor AI Composer</h2>
-                  <p class="text-xs text-slate-400 leading-relaxed">আপনি শুধু বলুন বা ভয়েসে নির্দেশ দিন — AI নিজেই সম্পূর্ণ ফাইল বানাবে, এডিট করবে, বাগ ফিক্স করবে এবং অটো-প্রিভিউ বা APK বিল্ড করবে!</p>
+                  <p class="text-xs text-slate-400 leading-relaxed">আপনি শুধু বলুন বা ভয়েসে নির্দেশ দিন — AI নিজেই সম্পূর্ণ কোড লিখবে (32K token + অটো-কন্টিনিউ), সাদা স্ক্রিন ফিক্স করবে এবং সরাসরি প্রিভিউ বা APK বিল্ড করবে!</p>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
                   ${starters
@@ -703,7 +806,7 @@ export function renderAiStudioPage(ctx) {
                   const isUser = m.role === "user";
                   const files = m.files || [];
                   const hasHtmlFile = files.some((f) => f.path.endsWith(".html"));
-                  const shownText = isUser ? m.text || "" : m.displayText || (m.streaming ? "Thinking & planning..." : m.text || "");
+                  const shownText = isUser ? m.text || "" : m.displayText || (m.streaming ? "Thinking & architecting complete app..." : m.text || "");
                   return `
                   <div class="max-w-3xl mx-auto flex flex-col ${isUser ? "items-end" : "items-start"} gap-2">
                     <div class="max-w-[92%] sm:max-w-[85%] rounded-3xl px-4 py-3 text-xs leading-relaxed shadow-lg ${isUser ? "btn-purple text-white rounded-br-md" : m.isError ? "bg-rose-500/15 border border-rose-500/40 text-rose-200 rounded-bl-md" : "bg-[#191632] border border-[#2d2854] text-slate-100 rounded-bl-md"}">
@@ -772,7 +875,6 @@ export function renderAiStudioPage(ctx) {
           : ""
       }
 
-      <!-- Pinned Composer Input Bar (With Voice Mic & Stop Button) -->
       <div class="bg-[#16132c] border-t border-[#2b264e] px-3 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] shrink-0">
         <div class="max-w-3xl mx-auto flex items-end gap-1.5 sm:gap-2">
           <label title="Attach Screenshot" class="p-3 rounded-2xl bg-[#242047] border border-[#342f61] text-purple-200 cursor-pointer shrink-0 active:scale-95 transition">
@@ -791,7 +893,6 @@ export function renderAiStudioPage(ctx) {
         </div>
       </div>
 
-      <!-- Inline Live App Preview Overlay inside AI Studio -->
       ${
         state.aiPreviewModalHtml
           ? `<div class="fixed inset-0 z-50 bg-white text-slate-900 flex flex-col">
@@ -805,7 +906,6 @@ export function renderAiStudioPage(ctx) {
           : ""
       }
 
-      <!-- History Drawer -->
       ${
         state.aiHistoryDrawerOpen
           ? `<div class="absolute inset-0 z-50 flex">
