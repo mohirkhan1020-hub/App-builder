@@ -1,5 +1,5 @@
 // === START OF FILE: studio-tools.js ===
-// Multi-Provider AI (Google AI Studio AQ./AIza + Free/Paid/Custom APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
+// Multi-Provider AI (Google AI Studio Gemini 3.5/3.8 + Free/Paid/Custom APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
 
 // ======================================================
 // 1. QR Code Share Modal Helpers
@@ -284,14 +284,14 @@ export function extractImportantErrorLines(rawLog = "") {
 }
 
 // ======================================================
-// 6. Universal AI Engine (Google AI Studio AQ./AIza + ALL Free & Paid APIs)
+// 6. Universal AI Engine (Google AI Studio Gemini 3.5/3.8 + ALL Free & Paid APIs)
 // ======================================================
 export const AI_PROVIDERS = [
   {
     id: "gemini",
     name: "Google AI Studio (Gemini) — Free & Paid",
-    defaultModel: "gemini-2.5-flash",
-    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash"],
+    defaultModel: "gemini-3.5-flash-lite",
+    models: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"],
     keyHint: "AQ.Ab8R... or AIzaSy...",
     keyUrl: "https://aistudio.google.com/apikey",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta"
@@ -304,7 +304,7 @@ export const AI_PROVIDERS = [
       "deepseek/deepseek-chat-v3-0324:free",
       "qwen/qwen-2.5-coder-32b-instruct:free",
       "meta-llama/llama-3.3-70b-instruct:free",
-      "google/gemini-2.0-flash-exp:free",
+      "google/gemini-3.5-flash-lite",
       "anthropic/claude-3.5-sonnet",
       "openai/gpt-4o"
     ],
@@ -377,15 +377,22 @@ export const AI_PROVIDERS = [
   }
 ];
 
+const DEPRECATED_GEMINI_MODELS = new Set(["gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"]);
+
 export function getAiConfig() {
   try {
     const raw = JSON.parse(localStorage.getItem("wevlo_ai_config") || "null");
-    if (raw && raw.provider) return raw;
+    if (raw && raw.provider) {
+      if (raw.provider === "gemini" && DEPRECATED_GEMINI_MODELS.has((raw.model || "").trim())) {
+        raw.model = "gemini-3.5-flash-lite";
+      }
+      return raw;
+    }
   } catch {}
   return {
     provider: "gemini",
     apiKey: "",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash-lite",
     baseUrl: ""
   };
 }
@@ -413,9 +420,10 @@ export async function callStudioAI(
     throw new Error(`AI API Key সেট করা নেই! Settings → AI Assistant-এ গিয়ে আপনার ${provMeta.name} API Key দিন।`);
   }
 
-  // 1. Google AI Studio (Gemini — supports both new AQ. keys & legacy AIza keys)
+  // 1. Google AI Studio (Gemini — supports new AQ. keys & legacy AIza keys, auto-upgrades deprecated model names)
   if (providerId === "gemini") {
-    const model = (cfg.model || provMeta.defaultModel).trim();
+    let model = (cfg.model || provMeta.defaultModel).trim();
+    if (DEPRECATED_GEMINI_MODELS.has(model)) model = "gemini-3.5-flash-lite";
     const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const res = await fetch(url, {
