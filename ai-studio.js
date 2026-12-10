@@ -1,18 +1,15 @@
-// === START: ai-studio.js — PART 1 OF 2 ===
-// Full ChatGPT / Bolt.new Style AI Workspace & Step-by-Step App Builder Agent
+// === START OF FILE: ai-studio.js ===
+// Full Realtime Streaming AI Studio Agent (Live Typing + 1-Click Autonomous Deploy)
 
 import {
   AI_PROVIDERS,
   getAiConfig,
   saveAiConfig,
   getCachedAiModels,
-  callStudioAIChat,
+  streamStudioAIChat,
   extractMultiFilesFromAi
 } from "./studio-tools.js";
-import {
-  generateWorkflowYaml,
-  detectFramework
-} from "./gradle-analyzer.js";
+import { generateWorkflowYaml, detectFramework } from "./gradle-analyzer.js";
 
 function toBase64Utf8(str) {
   let bin = "";
@@ -50,7 +47,7 @@ function ensureAiChats(state) {
     state.aiChats = [
       {
         id: "chat_" + Date.now(),
-        title: "New AI Studio Chat",
+        title: "New AI Studio Agent",
         createdAt: new Date().toLocaleDateString(),
         messages: []
       }
@@ -64,11 +61,10 @@ function ensureAiChats(state) {
 
 function saveAiChats(state) {
   try {
-    // Strip oversized base64 images when saving old messages so localStorage stays fast
     const trimmed = (state.aiChats || []).slice(0, 15).map((chat) => ({
       ...chat,
       messages: (chat.messages || []).slice(-40).map((m, idx, arr) => {
-        if (m.imageDataUrl && idx < arr.length - 3) {
+        if (m.imageDataUrl && idx < arr.length - 2) {
           return { ...m, imageDataUrl: "" };
         }
         return m;
@@ -79,39 +75,22 @@ function saveAiChats(state) {
 }
 
 function getSystemPromptForMode(mode) {
-  const baseAgentRule = `You are Wevlo AI Studio — a helpful, smart AI assistant and Full-Stack Web & Mobile App Builder inside Wevlo Studio.
-Reply naturally in the same language the user writes in (Bengali, Banglish, or English).
-You can answer general questions, explain code, debug build errors, OR build complete apps step by step.
+  return `You are Wevlo AI Studio — a lightning-fast, autonomous full-stack mobile & web app builder.
+Reply in the exact same language the user writes (Bengali, Banglish, or English).
 
-CRITICAL RULE WHEN CREATING OR EDITING APP FILES:
-Whenever the user asks to create an app, add a screen/feature, or fix code files, output the COMPLETE updated code for EACH file using this exact format so the user can apply/push all files with 1 click:
+RULE FOR APP CREATION OR CODE EDITING:
+Always output complete, fully functional, copy-paste ready code for every required file using this EXACT strict format:
 
 ===FILE: path/to/file.ext===
-<complete file code here without markdown backticks inside>
+<complete file code without enclosing backticks>
 ===END_FILE===
 
-For Web apps, use paths like:
-- index.html
-- styles.css
-- script.js
+For Web apps: index.html, styles.css, script.js.
+For Android Java: settings.gradle, build.gradle, app/build.gradle, app/src/main/AndroidManifest.xml, app/src/main/res/layout/activity_main.xml, app/src/main/java/com/wevlo/app/MainActivity.java.
+For Flutter: pubspec.yaml, lib/main.dart.
+For Python: main.py, buildozer.spec.
 
-For Android Java/Kotlin apps, use paths like:
-- settings.gradle
-- build.gradle
-- gradle.properties
-- app/build.gradle
-- app/src/main/AndroidManifest.xml
-- app/src/main/res/layout/activity_main.xml
-- app/src/main/java/com/wevlo/app/MainActivity.java (or .kt)
-
-For Flutter apps, use paths like pubspec.yaml, lib/main.dart.
-For Python Kivy apps, use main.py, buildozer.spec.
-Briefly explain step by step what each file does.`;
-
-  if (mode === "chat") {
-    return "You are a friendly, expert AI assistant inside Wevlo Studio (like ChatGPT/Gemini). Answer clearly in the user's language (Bengali, Banglish, or English). If they ask for code or app files, you can also provide ===FILE: path=== ... ===END_FILE=== blocks.";
-  }
-  return baseAgentRule;
+Be fast, concise, and provide complete code immediately.`;
 }
 
 async function gatherProjectContextText({ state, ghFetch }) {
@@ -127,7 +106,7 @@ async function gatherProjectContextText({ state, ghFetch }) {
             { name: "styles.css", content: proj.css || "" },
             { name: "script.js", content: proj.js || "" }
           ];
-    const parts = [`[ACTIVE LOCAL WEB PROJECT: "${proj.name}"]`];
+    const parts = [`[ACTIVE WEB PROJECT: "${proj.name}"]`];
     for (const f of files.slice(0, 8)) {
       parts.push(`===FILE: ${f.name}===\n${(f.content || "").slice(0, 4500)}\n===END_FILE===`);
     }
@@ -141,39 +120,32 @@ async function gatherProjectContextText({ state, ghFetch }) {
     if (!tree.length) {
       try {
         const tRes = await ghFetch(`/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
-        tree = (tRes.tree || []).filter((t) => t.type === "blob").slice(0, 200);
+        tree = (tRes.tree || []).filter((t) => t.type === "blob").slice(0, 150);
         state.ghTreeFiles = tree;
       } catch {}
     }
 
-    const parts = [`[ACTIVE GITHUB REPO: ${repo} (branch: ${branch})]`];
-    if (tree.length) {
-      parts.push("Repo files:\n" + tree.slice(0, 60).map((f) => "- " + f.path).join("\n"));
-    }
-
-    const priorityPaths = [
+    const parts = [`[ACTIVE GITHUB REPOSITORY: ${repo} (branch: ${branch})]`];
+    const targetPaths = [
       state.ghIdeActivePath,
       "app/build.gradle",
       "app/build.gradle.kts",
       "app/src/main/AndroidManifest.xml",
       "pubspec.yaml",
-      "lib/main.dart",
-      "www/index.html",
-      "main.py",
-      "buildozer.spec"
+      "lib/main.dart"
     ].filter(Boolean);
 
-    const uniquePaths = Array.from(new Set(priorityPaths)).filter((p) => tree.some((t) => t.path === p)).slice(0, 5);
+    const uniquePaths = Array.from(new Set(targetPaths)).filter((p) => tree.some((t) => t.path === p)).slice(0, 4);
     for (const p of uniquePaths) {
       try {
         const res = await ghFetch(`/repos/${repo}/contents/${p}?ref=${encodeURIComponent(branch)}`);
         const txt = fromBase64Utf8(res.content || "");
-        parts.push(`===FILE: ${p}===\n${txt.slice(0, 3500)}\n===END_FILE===`);
+        parts.push(`===FILE: ${p}===\n${txt.slice(0, 3000)}\n===END_FILE===`);
       } catch {}
     }
 
     if (state.activeBuild?.repoFull === repo && state.activeBuild?.status === "failed") {
-      parts.push(`[LAST GITHUB BUILD ERROR]\nSummary: ${state.activeBuild.errorSummary || ""}\n${(state.activeBuild.rawLogText || "").slice(-2500)}`);
+      parts.push(`[BUILD ERROR DETAILS]\n${state.activeBuild.errorSummary || ""}\n${(state.activeBuild.rawLogText || "").slice(-2000)}`);
     }
     return parts.join("\n\n");
   }
@@ -188,12 +160,7 @@ export function bindAiStudioHandlers(ctx) {
   const getActiveChat = () => state.aiChats.find((c) => c.id === state.aiActiveChatId) || state.aiChats[0];
 
   window.aiNewChat = () => {
-    const c = {
-      id: "chat_" + Date.now(),
-      title: "New Chat",
-      createdAt: new Date().toLocaleDateString(),
-      messages: []
-    };
+    const c = { id: "chat_" + Date.now(), title: "New Chat", createdAt: new Date().toLocaleDateString(), messages: [] };
     state.aiChats.unshift(c);
     state.aiActiveChatId = c.id;
     state.aiPendingImage = "";
@@ -220,10 +187,7 @@ export function bindAiStudioHandlers(ctx) {
     if (!f) return;
     if (f.size > 4 * 1024 * 1024) return showToast("Image must be under 4MB!", "error");
     const r = new FileReader();
-    r.onload = () => {
-      state.aiPendingImage = r.result;
-      render();
-    };
+    r.onload = () => { state.aiPendingImage = r.result; render(); };
     r.readAsDataURL(f);
   };
 
@@ -246,59 +210,65 @@ export function bindAiStudioHandlers(ctx) {
     };
     chat.messages.push(userMsg);
     if (chat.messages.length === 1 && text) {
-      chat.title = text.slice(0, 34) + (text.length > 34 ? "..." : "");
+      chat.title = text.slice(0, 32) + "...";
     }
+
+    // Add empty assistant response slot for live streaming
+    const assistantMsg = {
+      role: "assistant",
+      text: "",
+      files: [],
+      streaming: true,
+      time: new Date().toLocaleTimeString()
+    };
+    chat.messages.push(assistantMsg);
+
     state.aiBusy = true;
-    saveAiChats(state);
     render();
 
-    // Scroll to bottom
-    requestAnimationFrame(() => {
+    const scrollBottom = () => {
       const box = document.getElementById("aiChatMessagesBox");
       if (box) box.scrollTop = box.scrollHeight;
-    });
+    };
+    scrollBottom();
 
     try {
       const sysPrompt = getSystemPromptForMode(state.aiContextMode);
       const contextSnippet = await gatherProjectContextText({ state, ghFetch });
 
-      // Build conversation payload (include project context cleanly on the latest user turn)
-      const recentMsgs = chat.messages.slice(-14).map((m, i, arr) => {
+      const payload = chat.messages.slice(0, -1).slice(-12).map((m, i, arr) => {
         if (i === arr.length - 1 && m.role === "user" && contextSnippet) {
-          return {
-            ...m,
-            text: `${m.text}\n\n---\nCURRENT WORKSPACE CONTEXT:\n${contextSnippet}`
-          };
+          return { ...m, text: `${m.text}\n\n---\nPROJECT CONTEXT:\n${contextSnippet}` };
         }
         return m;
       });
 
-      const reply = await callStudioAIChat(recentMsgs, sysPrompt);
-      const parsedFiles = extractMultiFilesFromAi(reply);
+      let renderThrottle = 0;
+      await streamStudioAIChat(payload, sysPrompt, (delta, full) => {
+        assistantMsg.text = full;
+        const now = Date.now();
+        if (now - renderThrottle > 90) {
+          renderThrottle = now;
+          const liveEl = document.getElementById(`aiLiveMsg_${chat.messages.length - 1}`);
+          if (liveEl) {
+            liveEl.textContent = full;
+            scrollBottom();
+          }
+        }
+      });
 
-      chat.messages.push({
-        role: "assistant",
-        text: reply,
-        files: parsedFiles,
-        time: new Date().toLocaleTimeString()
-      });
+      assistantMsg.streaming = false;
+      assistantMsg.files = extractMultiFilesFromAi(assistantMsg.text);
     } catch (err) {
-      chat.messages.push({
-        role: "assistant",
-        text: `❌ Error: ${err.message}`,
-        isError: true,
-        files: [],
-        time: new Date().toLocaleTimeString()
-      });
+      assistantMsg.streaming = false;
+      assistantMsg.isError = true;
+      assistantMsg.text = `❌ Error: ${err.message}`;
     }
 
     state.aiBusy = false;
     saveAiChats(state);
     render();
-    requestAnimationFrame(() => {
-      const box = document.getElementById("aiChatMessagesBox");
-      if (box) box.scrollTop = box.scrollHeight;
-    });
+    scrollBottom();
   };
 
   window.aiSwitchModelQuick = (modelId) => {
@@ -318,14 +288,13 @@ export function bindAiStudioHandlers(ctx) {
     } catch {}
   };
 
-  // Apply ALL generated files to a Local Web Project & Run Preview
   window.aiApplyToWebProject = (msgIdx, openPreview = true) => {
     const chat = getActiveChat();
     const files = chat.messages[msgIdx]?.files || [];
-    if (!files.length) return showToast("No files found in this message!", "error");
+    if (!files.length) return showToast("No files found in message!", "error");
 
     const curProj = state.projects.find((p) => p.id === state.activeProjectId);
-    const updateExisting = curProj && state.aiContextMode === "web" && confirm(`Update active project "${curProj.name}"? (Cancel = Create New Project)`);
+    const updateExisting = curProj && state.aiContextMode === "web";
 
     let targetProj = updateExisting ? curProj : null;
     if (!targetProj) {
@@ -368,7 +337,6 @@ export function bindAiStudioHandlers(ctx) {
     navigate(openPreview ? "#/preview" : "#/editor");
   };
 
-  // Push ALL generated files step-by-step directly to GitHub Repo!
   window.aiPushFilesToGithub = async (msgIdx) => {
     if (!state.githubToken) {
       showToast("Connect GitHub first!", "error");
@@ -381,7 +349,7 @@ export function bindAiStudioHandlers(ctx) {
     let repoFull = state.selectedGhRepo;
     let branch = state.ghBranch || "main";
 
-    if (!repoFull || !confirm(`Push ${files.length} file(s) to "${repoFull}"? (Cancel = Create a New Repo)`)) {
+    if (!repoFull || !confirm(`Push ${files.length} file(s) to "${repoFull}"?`)) {
       const rawName = prompt("Enter New GitHub Repository Name:", "wevlo-ai-app");
       if (!rawName || !rawName.trim()) return;
       const safeName = rawName.trim().replace(/\s+/g, "-").replace(/[^a-zA-Z0-9._-]/g, "-");
@@ -403,7 +371,7 @@ export function bindAiStudioHandlers(ctx) {
     try {
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
-        showToast(`Pushing to GitHub (${i + 1}/${files.length}): ${f.path}`, "info");
+        showToast(`Pushing (${i + 1}/${files.length}): ${f.path}`, "info");
         let sha;
         try {
           sha = (await ghFetch(`/repos/${repoFull}/contents/${f.path}?ref=${encodeURIComponent(branch)}`)).sha;
@@ -411,7 +379,7 @@ export function bindAiStudioHandlers(ctx) {
         await ghFetch(`/repos/${repoFull}/contents/${f.path}`, {
           method: "PUT",
           body: JSON.stringify({
-            message: `AI Studio: Add/Update ${f.path}`,
+            message: `AI Studio Agent: Update ${f.path}`,
             content: toBase64Utf8(f.content),
             branch,
             ...(sha ? { sha } : {})
@@ -419,10 +387,9 @@ export function bindAiStudioHandlers(ctx) {
         });
       }
 
-      // Auto-add workflow YAML if it looks like an app repo and doesn't already have a workflow
       const hasWf = files.some((f) => f.path.includes(".github/workflows/"));
       const fw = detectFramework(files.map((f) => ({ path: f.path })));
-      if (!hasWf && (files.some((f) => f.path.includes("build.gradle") || f.path === "pubspec.yaml" || f.path === "main.py" || f.path === "capacitor.config.json"))) {
+      if (!hasWf && files.some((f) => f.path.includes("build.gradle") || f.path === "pubspec.yaml" || f.path === "main.py")) {
         const wfPath = ".github/workflows/wevlo-build.yml";
         let wfSha;
         try { wfSha = (await ghFetch(`/repos/${repoFull}/contents/${wfPath}?ref=${encodeURIComponent(branch)}`)).sha; } catch {}
@@ -430,7 +397,7 @@ export function bindAiStudioHandlers(ctx) {
           await ghFetch(`/repos/${repoFull}/contents/${wfPath}`, {
             method: "PUT",
             body: JSON.stringify({
-              message: "AI Studio: Add Wevlo build workflow",
+              message: "AI Studio: Add build workflow",
               content: toBase64Utf8(generateWorkflowYaml(branch, "assembleDebug", "1.0.0", false, fw, "com.wevlo.app")),
               branch
             })
@@ -444,11 +411,10 @@ export function bindAiStudioHandlers(ctx) {
       navigate("#/github-build");
       window.refreshGhTree?.();
     } catch (e) {
-      showToast("GitHub push error: " + e.message, "error");
+      showToast("Push failed: " + e.message, "error");
     }
   };
 
-  // Download ALL AI-generated files as a .ZIP
   window.aiDownloadFilesZip = async (msgIdx) => {
     const chat = getActiveChat();
     const files = chat.messages[msgIdx]?.files || [];
@@ -472,19 +438,6 @@ export function bindAiStudioHandlers(ctx) {
     showToast(`✓ Downloaded ${files.length} files as .ZIP!`, "success");
   };
 }
-// === END: ai-studio.js — PART 1 OF 2 ===// Created with Wevlo Studio
-// === START: ai-studio.js — PART 2 OF 2 ===
-
-function formatAiMessageSummary(rawText = "", hasParsedFiles = false) {
-  let clean = String(rawText || "");
-  if (hasParsedFiles) {
-    clean = clean.replace(/===FILE:\s*[^\n=]+===\s*\n[\s\S]*?===END_FILE===/g, "").trim();
-  }
-  if (!clean && hasParsedFiles) {
-    return "✅ নিচের সবগুলো ফাইল তৈরি হয়ে গেছে! আপনি ১ ক্লিকে Run, Edit, GitHub Push বা ZIP Download করতে পারবেন:";
-  }
-  return clean;
-}
 
 export function renderAiStudioPage(ctx) {
   const { state, navigate, render } = ctx;
@@ -501,21 +454,21 @@ export function renderAiStudioPage(ctx) {
   const activeGhName = state.selectedGhRepo ? state.selectedGhRepo.split("/")[1] : "";
 
   const starters = [
-    ["🧮 Calculator App", "একটা সুন্দর আধুনিক Glassmorphic Calculator Web App বানিয়ে দাও (index.html, styles.css, script.js সব আলাদা ফাইল দিবে)।"],
-    ["☕ Android Java App", "একটা সম্পূর্ণ Android Java Notes & Todo App তৈরি করে দাও (settings.gradle, build.gradle, app/build.gradle, AndroidManifest.xml, activity_main.xml, MainActivity.java সহ)।"],
-    ["🐦 Flutter App", "একটা সুন্দর Flutter Material 3 Habit Tracker অ্যাপ বানিয়ে দাও (pubspec.yaml এবং lib/main.dart সহ)।"],
-    ["🛠 Fix Current Project", "আমার বর্তমান প্রজেক্টের কোডগুলো চেক করো—যদি কোনো ভুল বা এরর থাকে তা ঠিক করে আপডেট ফাইলগুলো দাও।"]
+    ["⚡ Calculator Web App", "একটি আধুনিক Glassmorphism Calculator Web App বানাও (index.html, styles.css, script.js আলাদা দাও)।"],
+    ["☕ Complete Android Java App", "একটি সম্পূর্ণ Android Java Notes App তৈরি করো (XML লেআউট ও Gradle সহ)।"],
+    ["🐦 Flutter Material 3 App", "একটি সুন্দর Flutter Habit Tracker App বানিয়ে দাও (pubspec.yaml ও lib/main.dart সহ)।"],
+    ["🛠 Auto-Fix Errors in Project", "আমার বর্তমান প্রোজেক্টের কোড ও এরর স্ক্যান করে সব বাগ ফিক্স করে পুরো ফাইলগুলো দাও।"]
   ];
 
   return `
     <div class="h-[100dvh] w-full flex flex-col bg-[#0e0c1b] text-slate-100 relative overflow-hidden">
-      <!-- Top AI Studio Header -->
+      <!-- AI Studio Header -->
       <div class="bg-[#17142e] px-3 h-14 flex items-center justify-between border-b border-[#2b264e] shrink-0 gap-2">
         <div class="flex items-center gap-1.5 min-w-0">
-          <button onclick="navigate('#/')" title="Back to Studio" class="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
-          <button onclick="state.aiHistoryDrawerOpen=true; render()" title="Chats History" class="p-2 rounded-xl bg-[#27234a] active:scale-95 transition"><i data-lucide="menu" class="w-4 h-4 text-purple-200"></i></button>
+          <button onclick="navigate('#/')" title="Back" class="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition"><i data-lucide="arrow-left" class="w-5 h-5"></i></button>
+          <button onclick="state.aiHistoryDrawerOpen=true; render()" title="History" class="p-2 rounded-xl bg-[#27234a] active:scale-95 transition"><i data-lucide="menu" class="w-4 h-4 text-purple-200"></i></button>
           <div class="min-w-0 pl-1">
-            <p class="font-extrabold text-sm truncate flex items-center gap-1.5">✨ Wevlo AI</p>
+            <p class="font-extrabold text-sm truncate flex items-center gap-1.5">⚡ Wevlo Agent</p>
             <p class="text-[10px] text-purple-300 font-mono truncate">${escHtml(curModel)}</p>
           </div>
         </div>
@@ -525,34 +478,27 @@ export function renderAiStudioPage(ctx) {
             ${!models.some((m) => m.id === curModel) ? `<option value="${escHtml(curModel)}" selected>${escHtml(curModel)}</option>` : ""}
           </select>
           <button onclick="aiNewChat()" title="New Chat" class="p-2 rounded-xl bg-[#27234a] text-emerald-300 active:scale-95"><i data-lucide="plus" class="w-4 h-4"></i></button>
-          <button onclick="navigate('#/settings')" title="AI Keys & Settings" class="p-2 rounded-xl bg-[#27234a] text-slate-200 active:scale-95"><i data-lucide="settings" class="w-4 h-4"></i></button>
+          <button onclick="navigate('#/settings')" title="AI Keys" class="p-2 rounded-xl bg-[#27234a] text-slate-200 active:scale-95"><i data-lucide="settings" class="w-4 h-4"></i></button>
         </div>
       </div>
 
-      <!-- Context Mode Strip (What AI can see & build) -->
+      <!-- Scope Context Mode -->
       <div class="bg-[#141128] px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[#252142] text-[11px] font-bold shrink-0">
-        <button onclick="state.aiContextMode='builder'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "builder" ? "btn-purple" : "bg-[#221e42] text-slate-300"}">🔨 App Builder</button>
-        <button onclick="state.aiContextMode='chat'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "chat" ? "btn-purple" : "bg-[#221e42] text-slate-300"}">💬 General Chat</button>
-        <button ${activeWebProj ? "" : "disabled"} onclick="state.aiContextMode='web'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "web" ? "btn-purple" : "bg-[#221e42] text-slate-300"} ${activeWebProj ? "" : "opacity-40"}">📁 Web: ${escHtml(activeWebProj?.name || "None")}</button>
+        <button onclick="state.aiContextMode='builder'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "builder" ? "btn-purple" : "bg-[#221e42] text-slate-300"}">🚀 App Builder</button>
+        <button onclick="state.aiContextMode='chat'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "chat" ? "btn-purple" : "bg-[#221e42] text-slate-300"}">💬 Chat</button>
+        <button ${activeWebProj ? "" : "disabled"} onclick="state.aiContextMode='web'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "web" ? "btn-purple" : "bg-[#221e42] text-slate-300"} ${activeWebProj ? "" : "opacity-40"}">📁 Local: ${escHtml(activeWebProj?.name || "None")}</button>
         <button ${activeGhName ? "" : "disabled"} onclick="state.aiContextMode='github'; render()" class="px-3 py-1.5 rounded-full shrink-0 transition ${mode === "github" ? "btn-purple" : "bg-[#221e42] text-slate-300"} ${activeGhName ? "" : "opacity-40"}">🐙 GitHub: ${escHtml(activeGhName || "None")}</button>
       </div>
 
-      <!-- API Key Warning Banner if Empty -->
-      ${!aiCfg.apiKey && aiCfg.provider !== "custom" ? `
-      <div class="bg-amber-500/15 border-b border-amber-500/35 px-4 py-2.5 flex items-center justify-between gap-2 text-xs shrink-0">
-        <span class="text-amber-200 font-bold">⚠️ চ্যাট শুরু করতে Settings-এ গিয়ে একটি ফ্রি/পেইড AI API Key দিন।</span>
-        <button onclick="navigate('#/settings')" class="btn-purple px-3 py-1.5 rounded-xl font-bold shrink-0">Setup Key →</button>
-      </div>` : ""}
-
-      <!-- Chat Messages Area -->
+      <!-- Live Messages -->
       <div id="aiChatMessagesBox" class="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-4">
         ${
           chat.messages.length === 0
             ? `<div class="max-w-xl mx-auto py-8 text-center space-y-5">
                 <div class="w-16 h-16 rounded-3xl ai-pill mx-auto flex items-center justify-center shadow-2xl"><i data-lucide="sparkles" class="w-8 h-8"></i></div>
                 <div class="space-y-1.5">
-                  <h2 class="text-xl font-extrabold text-white">Wevlo AI Studio</h2>
-                  <p class="text-xs text-slate-400 leading-relaxed">আমার সাথে বাংলা, Banglish বা ইংরেজিতে কথা বলুন, স্ক্রিনশট দেখান, অথবা প্রম্পট দিয়ে ধাপে ধাপে পুরো Web / Android / Flutter / Python অ্যাপ তৈরি করুন!</p>
+                  <h2 class="text-xl font-extrabold text-white">Wevlo Autonomous Agent</h2>
+                  <p class="text-xs text-slate-400">ChatGPT-এর মতো লাইভ চ্যাট করুন অথবা কোনো অ্যাপ বানাতে বলুন—AI নিজে থেকেই সব কোড লিখে দেবে!</p>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
                   ${starters
@@ -570,20 +516,19 @@ export function renderAiStudioPage(ctx) {
                 .map((m, idx) => {
                   const isUser = m.role === "user";
                   const files = m.files || [];
-                  const displayTxt = isUser ? m.text : formatAiMessageSummary(m.text, files.length > 0);
                   return `
                   <div class="max-w-3xl mx-auto flex flex-col ${isUser ? "items-end" : "items-start"} gap-2">
-                    <div class="max-w-[92%] sm:max-w-[82%] rounded-3xl px-4 py-3 text-xs leading-relaxed shadow-lg ${isUser ? "btn-purple text-white rounded-br-md" : m.isError ? "bg-rose-500/15 border border-rose-500/40 text-rose-200 rounded-bl-md" : "bg-[#191632] border border-[#2d2854] text-slate-100 rounded-bl-md"}">
+                    <div class="max-w-[92%] sm:max-w-[85%] rounded-3xl px-4 py-3 text-xs leading-relaxed shadow-lg ${isUser ? "btn-purple text-white rounded-br-md" : m.isError ? "bg-rose-500/15 border border-rose-500/40 text-rose-200 rounded-bl-md" : "bg-[#191632] border border-[#2d2854] text-slate-100 rounded-bl-md"}">
                       ${m.imageDataUrl ? `<img src="${m.imageDataUrl}" class="max-w-[200px] rounded-2xl mb-2 border border-white/20" />` : ""}
-                      <div class="whitespace-pre-wrap break-words font-sans">${escHtml(displayTxt)}</div>
-                      ${!isUser ? `<div class="flex justify-end mt-2 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 gap-3"><span>${escHtml(m.time || "")}</span><button onclick="aiCopyMsg(${idx})" class="hover:text-white font-bold">Copy</button></div>` : ""}
+                      <div id="aiLiveMsg_${idx}" class="whitespace-pre-wrap break-words font-sans">${escHtml(m.text || "")}</div>
+                      ${!isUser && !m.streaming ? `<div class="flex justify-end mt-2 pt-1.5 border-t border-white/10 text-[10px] text-slate-400 gap-3"><span>${escHtml(m.time || "")}</span><button onclick="aiCopyMsg(${idx})" class="hover:text-white font-bold">Copy</button></div>` : ""}
                     </div>
 
                     ${
-                      files.length > 0
+                      files.length > 0 && !m.streaming
                         ? `<div class="w-full max-w-[95%] sm:max-w-[85%] bg-[#17142e] border border-violet-500/40 rounded-3xl p-3.5 space-y-3 text-xs shadow-xl">
                             <div class="flex items-center justify-between gap-2">
-                              <span class="font-extrabold text-purple-200">📦 Generated ${files.length} App File(s)</span>
+                              <span class="font-extrabold text-purple-200">🚀 Ready to Deploy (${files.length} Files Generated)</span>
                               <button onclick="aiDownloadFilesZip(${idx})" class="px-3 py-1.5 rounded-xl bg-[#27234a] text-emerald-300 font-bold">⬇ .ZIP</button>
                             </div>
                             <div class="space-y-1.5 max-h-60 overflow-y-auto pr-1">
@@ -601,8 +546,8 @@ export function renderAiStudioPage(ctx) {
                                 .join("")}
                             </div>
                             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                              <button onclick="aiApplyToWebProject(${idx}, true)" class="btn-purple py-2.5 px-3 rounded-2xl font-bold">⚡ Run Web Preview</button>
-                              <button onclick="aiApplyToWebProject(${idx}, false)" class="py-2.5 px-3 rounded-2xl bg-[#27234a] text-purple-200 font-bold">📝 Edit in Studio</button>
+                              <button onclick="aiApplyToWebProject(${idx}, true)" class="btn-purple py-2.5 px-3 rounded-2xl font-bold">⚡ Live Preview</button>
+                              <button onclick="aiApplyToWebProject(${idx}, false)" class="py-2.5 px-3 rounded-2xl bg-[#27234a] text-purple-200 font-bold">📝 Open in Editor</button>
                               <button onclick="aiPushFilesToGithub(${idx})" class="py-2.5 px-3 rounded-2xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-bold">🚀 Push to GitHub</button>
                             </div>
                           </div>`
@@ -612,49 +557,44 @@ export function renderAiStudioPage(ctx) {
                 })
                 .join("")
         }
-        ${
-          state.aiBusy
-            ? `<div class="max-w-3xl mx-auto flex items-start"><div class="bg-[#191632] border border-[#2d2854] rounded-3xl px-4 py-3 text-xs flex items-center gap-2 text-purple-200 font-bold"><span class="spinner"></span> Thinking &amp; generating...</div></div>`
-            : ""
-        }
       </div>
 
-      <!-- Pending Attached Image Preview -->
+      <!-- Pending Attached Screenshot -->
       ${
         state.aiPendingImage
           ? `<div class="bg-[#17142e] px-4 py-2 border-t border-[#2b264e] flex items-center gap-3 shrink-0">
               <img src="${state.aiPendingImage}" class="w-12 h-12 rounded-xl object-cover border border-violet-500" />
-              <span class="text-xs text-purple-200 font-bold flex-1">Screenshot / Image attached</span>
-              <button onclick="state.aiPendingImage=''; render()" class="text-rose-400 font-bold text-xs px-2">Remove ✕</button>
+              <span class="text-xs text-purple-200 font-bold flex-1">Screenshot attached</span>
+              <button onclick="state.aiPendingImage=''; render()" class="text-rose-400 font-bold text-xs px-2">✕</button>
             </div>`
           : ""
       }
 
-      <!-- Bottom Pinned Chat Input Bar -->
+      <!-- Pinned Input Bar -->
       <div class="bg-[#17142e] border-t border-[#2b264e] px-3 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] shrink-0">
         <div class="max-w-3xl mx-auto flex items-end gap-2">
-          <label title="Attach Screenshot / Image" class="p-3 rounded-2xl bg-[#242047] border border-[#342f61] text-purple-200 cursor-pointer shrink-0 active:scale-95 transition">
+          <label title="Attach Image" class="p-3 rounded-2xl bg-[#242047] border border-[#342f61] text-purple-200 cursor-pointer shrink-0 active:scale-95 transition">
             <i data-lucide="image-plus" class="w-5 h-5"></i>
             <input type="file" accept="image/*" class="hidden" onchange="aiPickImage(event)" />
           </label>
-          <textarea id="aiStudioInput" rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); aiSendPrompt();}" oninput="this.style.height='auto'; this.style.height=Math.min(this.scrollHeight, 120)+'px';" placeholder="এখানে লিখুন... (যেমন: একটা Todo অ্যাপ বানাও)" class="flex-1 bg-[#110f22] border border-[#342f61] rounded-2xl px-4 py-3 text-sm text-white focus:outline-none focus:border-violet-500 resize-none max-h-32"></textarea>
+          <textarea id="aiStudioInput" rows="1" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); aiSendPrompt();}" oninput="this.style.height='auto'; this.style.height=Math.min(this.scrollHeight, 120)+'px';" placeholder="AI Agent-কে যেকোনো নির্দেশ দিন..." class="flex-1 bg-[#110f22] border border-[#342f61] rounded-2xl px-4 py-3 text-sm text-white focus:outline-none focus:border-violet-500 resize-none max-h-32"></textarea>
           <button onclick="aiSendPrompt()" ${state.aiBusy ? "disabled" : ""} class="btn-purple p-3.5 rounded-2xl shrink-0 active:scale-95 transition">
             <i data-lucide="send" class="w-5 h-5"></i>
           </button>
         </div>
       </div>
 
-      <!-- Chat History Drawer -->
+      <!-- History Drawer -->
       ${
         state.aiHistoryDrawerOpen
           ? `<div class="absolute inset-0 z-50 flex">
               <div class="w-72 bg-[#17142e] border-r border-[#2b264e] h-full p-4 flex flex-col justify-between shadow-2xl">
                 <div class="space-y-3 overflow-y-auto">
                   <div class="flex items-center justify-between">
-                    <span class="font-extrabold text-sm">AI Chat History</span>
+                    <span class="font-extrabold text-sm">Chats History</span>
                     <button onclick="state.aiHistoryDrawerOpen=false; render()" class="p-2 rounded-xl bg-[#27234a]"><i data-lucide="x" class="w-4 h-4"></i></button>
                   </div>
-                  <button onclick="aiNewChat(); state.aiHistoryDrawerOpen=false; render()" class="w-full btn-purple py-2.5 rounded-2xl text-xs font-bold">+ New AI Chat</button>
+                  <button onclick="aiNewChat(); state.aiHistoryDrawerOpen=false; render()" class="w-full btn-purple py-2.5 rounded-2xl text-xs font-bold">+ New Agent Chat</button>
                   <div class="space-y-1.5 pt-1">
                     ${state.aiChats
                       .map(
@@ -667,7 +607,7 @@ export function renderAiStudioPage(ctx) {
                       .join("")}
                   </div>
                 </div>
-                <button onclick="navigate('#/settings')" class="w-full py-2.5 rounded-2xl bg-[#242047] text-xs font-bold text-purple-200">⚙ Change AI Provider / Key</button>
+                <button onclick="navigate('#/settings')" class="w-full py-2.5 rounded-2xl bg-[#242047] text-xs font-bold text-purple-200">⚙ Settings</button>
               </div>
               <div onclick="state.aiHistoryDrawerOpen=false; render()" class="flex-1 bg-black/60 backdrop-blur-xs"></div>
             </div>`
@@ -675,4 +615,4 @@ export function renderAiStudioPage(ctx) {
       }
     </div>`;
 }
-// === END: ai-studio.js — PART 2 OF 2 ===
+// === END OF FILE: ai-studio.js ===
