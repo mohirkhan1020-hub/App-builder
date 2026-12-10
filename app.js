@@ -1,4 +1,4 @@
-// === START: app.js — PART 1 OF 4 ===
+// === START: app.js — PART 1 OF 3 ===
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
@@ -12,9 +12,22 @@ import {
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { renderExtraPages } from "./pages-extra.js";
-import { renderProCodeEditor, renderProGithubBuild, buildConsoleInjectedHtml } from "./ide-editors.js";
+import {
+  renderProCodeEditor,
+  renderProGithubBuild,
+  buildConsoleInjectedHtml,
+  fetchGithubActionsDiagnostics
+} from "./ide-editors.js";
 import { generateWorkflowYaml, injectAndroidPermissionsToManifest } from "./gradle-analyzer.js";
-import { openQrShareModal, getAiConfig, saveAiConfig, generatePrivacyPolicyText } from "./studio-tools.js";
+import {
+  AI_PROVIDERS,
+  openQrShareModal,
+  getAiConfig,
+  saveAiConfig,
+  testStudioAI,
+  callStudioAI,
+  generatePrivacyPolicyText
+} from "./studio-tools.js";
 import { syncWorkspaceToCloud, pullWorkspaceFromCloud, generateProWebViewJavaSource } from "./firebase-sync.js";
 
 // ======================================================
@@ -454,8 +467,6 @@ window.confirmLogout = () =>
       window.showToast("Disconnected!", "info");
     }
   });
-// === END: app.js — PART 1 OF 4 ===// Created with Wevlo Studio
-// === START: app.js — PART 2 OF 4 ===
 
 // ======================================================
 // 5. Sidebar & Navigation
@@ -569,6 +580,8 @@ window.confirmCreateProject = () => {
   window.closeNewProjectModal();
   window.navigate(state.modalType === "webview" ? "#/web2app" : "#/editor");
 };
+// === END: app.js — PART 1 OF 3 ===
+// === START: app.js — PART 2 OF 3 ===
 
 // ======================================================
 // 6. GitHub REST API (No-Cache) & Pro Web2App / HTML APK Pipeline
@@ -679,6 +692,21 @@ window.downloadPipelineArtifact = async (artifactApiUrl, artifactName, runUrl) =
   }
 };
 
+window.__pipelineErrorLogs = {};
+window.explainPipelineErrorWithAi = async (logElId) => {
+  const errText = window.__pipelineErrorLogs[logElId] || "";
+  const box = document.getElementById(`${logElId}_ai`);
+  if (!box) return;
+  box.classList.remove("hidden");
+  box.innerHTML = `<span class="spinner"></span> Analyzing GitHub error with AI...`;
+  try {
+    const reply = await callStudioAI(`Explain why this Android GitHub Actions build failed and how to fix it:\n\n${errText.slice(-3500)}`);
+    box.innerHTML = `<div class="font-bold text-violet-700 mb-1">✨ AI Diagnosis:</div><pre class="whitespace-pre-wrap font-mono text-[11px] leading-relaxed">${escapeXml(reply)}</pre>`;
+  } catch (e) {
+    box.innerHTML = `<span class="text-rose-600 font-bold">${escapeXml(e.message)}</span>`;
+  }
+};
+
 async function ghPutPipelineFile(repoFull, path, content, branch) {
   let sha;
   try {
@@ -717,7 +745,7 @@ async function resolvePipelineOutputs(repoFull, runId, runNumber) {
   if (runId) {
     try {
       const artRes = await ghFetch(`/repos/${repoFull}/actions/runs/${runId}/artifacts`);
-      out.artifact = (artRes.artifacts || []).find((a) => !a.expired) || null;
+      out.artifact = (artRes.artifacts || []).find((a) => !a.expired && a.name !== "build-logs") || null;
     } catch {}
   }
   return out;
@@ -843,7 +871,27 @@ async function runGithubApkPipeline({ repoName, appName, pkgName, versionName = 
               versionName: safeVerName, versionCode: String(safeVerCode), status: "failed",
               runUrl: latest.html_url, time: new Date().toLocaleString()
             });
-            logs.innerHTML += `<div class="text-rose-600 font-bold">Build Failed (${latest.conclusion}) — <a class="underline" target="_blank" href="${latest.html_url}">View Logs ↗</a></div>`;
+            const diag = await fetchGithubActionsDiagnostics({ repoFull, runId: latest.id, ghFetch, githubToken: state.githubToken });
+            const errCombined = [
+              ...(diag.compilerErrors || []).map((e) => `${e.file}:${e.line} — ${e.message}`),
+              ...(diag.importantErrors || []),
+              diag.rawLogText || ""
+            ].filter(Boolean).join("\n");
+            window.__pipelineErrorLogs[logElId] = errCombined || `Build Failed (${latest.conclusion})`;
+
+            logs.innerHTML += `
+              <div class="mt-3 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-rose-600 font-extrabold">✖ Build Failed (${escapeXml(latest.conclusion)})</span>
+                  <div class="flex gap-1.5">
+                    <button onclick="explainPipelineErrorWithAi('${logElId}')" class="ai-pill px-3 py-1.5 rounded-xl text-[11px] font-bold">✨ Explain with AI</button>
+                    <a class="px-3 py-1.5 rounded-xl border border-soft font-bold" target="_blank" href="${latest.html_url}">GitHub ↗</a>
+                  </div>
+                </div>
+                ${(diag.compilerErrors || []).length ? `<div class="space-y-1">${diag.compilerErrors.slice(0, 6).map((e) => `<div class="p-2 rounded-xl bg-rose-500/10 text-rose-600 font-mono text-[10.5px]"><b>${escapeXml(e.file)}:${e.line}</b> — ${escapeXml(e.message)}</div>`).join("")}</div>` : ""}
+                ${diag.rawLogText ? `<pre class="bg-[#0d0c18] text-slate-200 p-3 rounded-xl font-mono text-[10px] max-h-56 overflow-auto whitespace-pre-wrap">${escapeXml(diag.rawLogText.slice(-5000))}</pre>` : ""}
+                <div id="${logElId}_ai" class="hidden p-3 rounded-xl surface-card border border-soft"></div>
+              </div>`;
           }
         }
       } catch {}
@@ -852,8 +900,6 @@ async function runGithubApkPipeline({ repoName, appName, pkgName, versionName = 
     logs.innerHTML += `<div class="text-rose-600 font-bold">${escapeXml(e.message)}</div>`;
   }
 }
-// === END: app.js — PART 2 OF 4 ===
-// === START: app.js — PART 3 OF 4 ===
 
 // ======================================================
 // 7. Mobile-First Studio Pages (Dashboard, Projects, Build APK)
@@ -894,7 +940,7 @@ function renderDashboard() {
             Build &amp; Update Apps <span class="text-violet-700">From Mobile</span>
           </h1>
           <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Java, Kotlin, Flutter, Capacitor &amp; Python — AI Error Fixer, App Icon Studio, Fixed Keystore ও অটো-আপডেটসহ সরাসরি ফোনে APK তৈরি করুন।
+            Java, Kotlin, Flutter, Capacitor &amp; Python — Google AI Studio ও যেকোনো AI API, লাইভ GitHub Error Console, Fixed Keystore ও ZIP Export!
           </p>
         </div>
         <div class="icon-box-purple w-12 h-12 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center shrink-0">
@@ -920,11 +966,11 @@ function renderDashboard() {
       <button onclick="navigate('#/builds')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
         <i data-lucide="history" class="w-4 h-4 text-sky-500"></i> Builds (${buildCount})
       </button>
-      <button onclick="navigate('#/privacy-gen')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
-        <i data-lucide="file-check-2" class="w-4 h-4 text-emerald-500"></i> Privacy Gen
+      <button onclick="exportAllProjectsZip()" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
+        <i data-lucide="archive" class="w-4 h-4 text-emerald-500"></i> All ZIP
       </button>
-      <button onclick="exportFullAndroidZip()" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
-        <i data-lucide="download" class="w-4 h-4 text-amber-500"></i> Export ZIP
+      <button onclick="navigate('#/privacy-gen')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
+        <i data-lucide="file-check-2" class="w-4 h-4 text-amber-500"></i> Privacy Gen
       </button>
     </div>
 
@@ -943,8 +989,8 @@ function renderDashboard() {
         <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">APK Builds</p><p class="text-xl font-extrabold leading-tight">${buildCount}</p></div>
       </div>
       <div onclick="navigate('#/settings')" class="wevlo-card wevlo-card-hover p-4 flex items-center gap-3 cursor-pointer">
-        <span class="w-11 h-11 rounded-2xl bg-amber-500/12 text-amber-500 flex items-center justify-center shrink-0"><i data-lucide="cloud" class="w-5 h-5"></i></span>
-        <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">Cloud &amp; Git</p><p class="text-sm font-extrabold truncate">${state.githubToken ? "Connected" : state.user ? "Synced" : "Offline"}</p></div>
+        <span class="w-11 h-11 rounded-2xl bg-amber-500/12 text-amber-500 flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
+        <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">AI &amp; GitHub</p><p class="text-sm font-extrabold truncate">${getAiConfig().apiKey ? "AI Ready" : state.githubToken ? "Git Ready" : "Setup"}</p></div>
       </div>
     </div>
 
@@ -972,13 +1018,13 @@ function renderDashboard() {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         ${[
           ["New Project", "Create Web App", "rocket", "bg-violet-500/12 text-violet-600", "openNewProjectModal()"],
-          ["Web Editor", "Code + JS Console", "code-2", "bg-sky-500/12 text-sky-600", "navigate('#/editor')"],
-          ["GitHub IDE", "AI & Icon Studio", "github", "bg-slate-500/12 text-main", "navigate('#/github-build')"],
+          ["Web Editor", "AI + JS Console", "code-2", "bg-sky-500/12 text-sky-600", "navigate('#/editor')"],
+          ["GitHub IDE", "Logs & Icon Studio", "github", "bg-slate-500/12 text-main", "navigate('#/github-build')"],
           ["Website to App", "Web2App Pro", "globe", "bg-emerald-500/12 text-emerald-600", "navigate('#/web2app')"],
           ["Build APK", "Permissions + APK", "smartphone", "bg-rose-500/12 text-rose-500", "navigate('#/build')"],
           ["Build History", "APKs & QR Share", "history", "bg-indigo-500/12 text-indigo-600", "navigate('#/builds')"],
           ["Templates", "Ready Starter Apps", "layout-grid", "bg-amber-500/12 text-amber-500", "navigate('#/templates')"],
-          ["Privacy Gen", "Play Store Policy", "file-check-2", "bg-cyan-500/12 text-cyan-600", "navigate('#/privacy-gen')"]
+          ["AI & Settings", "All Free/Paid Keys", "settings", "bg-cyan-500/12 text-cyan-600", "navigate('#/settings')"]
         ].map(([l, sub, ic, bg, act]) => `
           <button onclick="${act}" class="surface-soft border border-soft wevlo-card-hover rounded-2xl p-3 flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2 text-left">
             <span class="w-10 h-10 rounded-xl ${bg} flex items-center justify-center shrink-0"><i data-lucide="${ic}" class="w-5 h-5"></i></span>
@@ -1006,9 +1052,12 @@ function renderProjects() {
   }
   return `
     <div class="space-y-3">
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h1 class="text-lg sm:text-xl font-extrabold">My Projects (${filtered.length})</h1>
-        <button onclick="openNewProjectModal()" class="btn-purple px-4 py-2.5 rounded-2xl text-xs font-bold shrink-0">+ New</button>
+        <div class="flex items-center gap-2">
+          <button onclick="exportAllProjectsZip()" class="surface-card border border-emerald-500/40 text-emerald-700 px-3.5 py-2.5 rounded-2xl text-xs font-bold shrink-0">📦 Export ALL (.zip)</button>
+          <button onclick="openNewProjectModal()" class="btn-purple px-4 py-2.5 rounded-2xl text-xs font-bold shrink-0">+ New</button>
+        </div>
       </div>
       <input value="${escapeHtmlAttr(state.projSearch)}" oninput="state.projSearch=this.value;render()" placeholder="Search your projects..." class="studio-input w-full surface-card border border-soft rounded-2xl px-4 py-2.5 text-xs focus:outline-none focus:border-violet-500"/>
     </div>
@@ -1023,7 +1072,10 @@ function renderProjects() {
               </div>
               <p class="text-[11px] text-muted font-mono truncate mt-0.5">${p.pkgName ? escapeHtmlAttr(p.pkgName) : "Local web project"}</p>
             </div>
-            <button onclick="confirmDeleteProject('${p.id}')" class="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button onclick="exportSingleProjectZip('${p.id}')" title="Export Project as ZIP" class="p-2 rounded-xl text-emerald-600 hover:bg-emerald-500/10"><i data-lucide="download" class="w-4 h-4"></i></button>
+              <button onclick="confirmDeleteProject('${p.id}')" class="p-2 rounded-xl text-rose-500 hover:bg-rose-500/10"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div>
           </div>
           <div class="grid grid-cols-3 gap-2 pt-1">
             <button onclick="openProjectInEditor('${p.id}')" class="btn-purple py-2.5 rounded-xl text-xs font-bold">Edit</button>
@@ -1096,602 +1148,4 @@ function renderBuildApk() {
       <div id="buildProjLog" class="hidden border border-soft rounded-2xl p-4"></div>
     </div>`;
 }
-// === END: app.js — PART 3 OF 4 ===
-// === START: app.js — PART 4 OF 4 ===
-
-function renderWeb2App() {
-  const w = state.web2app;
-  const repoGuess = "wevlo-" + slugifyPkgPart(w.appName, "webapp");
-  const w2aToggle = (lbl, key) => `
-    <div class="flex justify-between items-center py-2.5">
-      <span>${lbl}</span>
-      <label class="toggle-switch"><input type="checkbox" ${w[key] ? "checked" : ""} onchange="updateW2A('${key}',this.checked); ${key === "bottomNav" ? "render()" : ""}"><span class="toggle-slider"></span></label>
-    </div>`;
-
-  return `
-    <div class="hero-lavender rounded-[26px] p-5 flex justify-between items-center gap-3">
-      <div>
-        <h1 class="text-xl font-extrabold text-slate-900">Website Into <span class="text-violet-700">Android App Pro</span></h1>
-        <p class="text-[11px] text-slate-600 mt-0.5">Fixed Keystore, File Upload, Offline Page, Pull-to-Refresh &amp; Auto-Updater!</p>
-      </div>
-      <div class="icon-box-purple w-12 h-12 rounded-2xl flex items-center justify-center shrink-0"><i data-lucide="globe" class="w-6 h-6"></i></div>
-    </div>
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      <div class="lg:col-span-7 wevlo-card p-5 space-y-3.5 text-xs">
-        <div><label class="font-bold text-muted">Website URL</label><input value="${escapeHtmlAttr(w.url)}" oninput="updateW2A('url',this.value)" placeholder="https://" class="studio-input w-full mt-1 border border-soft rounded-2xl px-4 py-2.5 bg-transparent"/></div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div><label class="font-bold text-muted">App Name</label><input value="${escapeHtmlAttr(w.appName)}" oninput="updateW2A('appName',this.value)" placeholder="App Name" class="studio-input w-full mt-1 border border-soft rounded-2xl px-4 py-2.5 bg-transparent"/></div>
-          <div><label class="font-bold text-muted">Package ID (Unique)</label><input id="w2aPkgInput" value="${escapeHtmlAttr(w.pkgName)}" oninput="state.web2app.pkgEdited=true; updateW2A('pkgName',this.value)" placeholder="com.myapp.web" class="studio-input w-full mt-1 border border-soft rounded-2xl px-4 py-2.5 bg-transparent font-mono"/></div>
-        </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div><label class="font-bold text-muted">Version Name</label><input id="w2aVerName" value="${escapeHtmlAttr(w.versionName || "1.0.0")}" oninput="updateW2A('versionName',this.value)" placeholder="1.0.0" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-mono"/></div>
-          <div><label class="font-bold text-muted">Version Code</label><input id="w2aVerCode" type="number" min="1" value="${escapeHtmlAttr(w.versionCode || 1)}" oninput="updateW2A('versionCode',this.value)" placeholder="1" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-mono"/></div>
-        </div>
-        <div class="surface-soft border border-soft rounded-2xl px-3.5 divide-y border-soft font-semibold">
-          ${w2aToggle("Auto-Increment VersionCode", "autoBump")}
-          ${w2aToggle("Mandatory / Force Update", "forceUpdate")}
-          ${w2aToggle("Swipe Pull-to-Refresh", "pullRefresh")}
-          ${w2aToggle("Custom Offline Fallback Page", "offlinePage")}
-          ${w2aToggle("File Upload (<input type='file'>)", "fileUpload")}
-          ${w2aToggle("Download Manager (PDF/APK)", "downloadMgr")}
-          ${w2aToggle("Open WhatsApp / Tel / External Apps", "externalLinks")}
-          ${w2aToggle("Native Bottom Nav Bar (Back/Home/Share)", "bottomNav")}
-          ${w2aToggle("Fullscreen Mode", "fullscreen")}
-        </div>
-        <div class="flex gap-2 pt-1">
-          <button onclick="startWeb2AppBuild()" class="flex-1 btn-purple py-3.5 rounded-2xl text-sm font-extrabold">🚀 Convert to APK →</button>
-          <button onclick="downloadPipelineKeystore('${repoGuess}')" title="Download Keystore (.jks)" class="px-4 py-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 font-bold shrink-0">🔐 .jks</button>
-        </div>
-        <div id="w2aLog" class="hidden border border-soft rounded-2xl p-4"></div>
-      </div>
-      <div class="lg:col-span-5 wevlo-card p-5 flex justify-center items-start">
-        <div class="phone-mockup flex flex-col">
-          <div class="phone-notch"></div>
-          <div class="btn-purple pt-6 pb-2.5 px-3 text-white text-xs font-bold" id="mockAppName">${escapeHtmlAttr(w.appName)}</div>
-          <div class="flex-1 flex flex-col items-center justify-center p-4 text-center">
-            <p class="font-extrabold text-sm" id="mockWelcome">Welcome to ${escapeHtmlAttr(w.appName)}</p>
-            <p class="text-[11px] text-slate-400 break-all mt-1" id="mockUrl">${escapeHtmlAttr(w.url)}</p>
-          </div>
-          ${w.bottomNav ? `<div class="bg-[#17142e] text-white text-[10px] font-bold py-2.5 px-3 flex justify-around"><span>← Back</span><span>⌂ Home</span><span>↻ Reload</span><span>↗ Share</span></div>` : ""}
-        </div>
-      </div>
-    </div>`;
-}
-
-function renderTemplates() {
-  const list = window.WEVLO_WEB_TEMPLATES || [
-    { id: "portfolio", name: "Portfolio Landing", desc: "Personal bio & showcase UI", icon: "user" },
-    { id: "ecommerce", name: "E-Commerce Store", desc: "Shop cards & cart layout", icon: "shopping-bag" },
-    { id: "news", name: "News & Blog App", desc: "Article feed & reader UI", icon: "newspaper" }
-  ];
-  return `
-    <div class="flex items-center justify-between">
-      <div>
-        <h1 class="text-lg sm:text-xl font-extrabold">Starter Templates (${list.length})</h1>
-        <p class="text-xs text-muted">Full working HTML, CSS &amp; JS starter apps</p>
-      </div>
-      <button onclick="navigate('#/lab')" class="surface-soft border border-soft px-3.5 py-2 rounded-2xl text-xs font-bold">Starter Lab →</button>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-      ${list
-        .map(
-          (tpl) => `
-        <div class="wevlo-card wevlo-card-hover p-5 space-y-3.5 flex flex-col justify-between">
-          <div class="flex items-center gap-3">
-            <span class="w-11 h-11 rounded-2xl bg-violet-500/12 text-violet-600 flex items-center justify-center shrink-0"><i data-lucide="${tpl.icon || "layout-grid"}" class="w-5 h-5"></i></span>
-            <div>
-              <h3 class="font-extrabold text-base">${escapeHtmlAttr(tpl.name)}</h3>
-              <p class="text-xs text-muted">${escapeHtmlAttr(tpl.desc)}</p>
-            </div>
-          </div>
-          <button onclick="cloneTemplate('${escapeHtmlAttr(tpl.id || tpl.name)}')" class="w-full btn-purple py-3 rounded-2xl text-xs font-bold">Use Template →</button>
-        </div>`
-        )
-        .join("")}
-    </div>`;
-}
-
-function renderPreview() {
-  const proj = getActiveProject();
-  if (!proj) return `<div class="wevlo-card p-8 text-center text-xs text-muted">Please create a project first.</div>`;
-  let htmlBody = proj.html || "";
-  let cssBody = proj.css || "";
-  let jsBody = proj.js || "";
-  if (Array.isArray(proj.files) && proj.files.length > 0) {
-    const htmlFile = proj.files.find((f) => f.name === "index.html") || proj.files.find((f) => f.name.endsWith(".html"));
-    if (htmlFile) htmlBody = htmlFile.content || "";
-    const cssFiles = proj.files.filter((f) => f.name.endsWith(".css"));
-    if (cssFiles.length) cssBody = cssFiles.map((f) => f.content || "").join("\n");
-    const jsFiles = proj.files.filter((f) => f.name.endsWith(".js"));
-    if (jsFiles.length) jsBody = jsFiles.map((f) => f.content || "").join("\n");
-  }
-  const doc = buildConsoleInjectedHtml(htmlBody, cssBody, jsBody);
-  const w = { phone: "max-w-[360px]", tablet: "max-w-[700px]", desktop: "max-w-full" }[state.previewDevice];
-
-  if (!window.__wevloPreviewConsoleBound) {
-    window.__wevloPreviewConsoleBound = true;
-    window.addEventListener("message", (ev) => {
-      if (!ev.data || !ev.data.__wevloConsole) return;
-      state.previewConsoleLogs.push({ time: new Date().toLocaleTimeString(), level: ev.data.level || "log", text: ev.data.text || "" });
-      if (state.previewConsoleLogs.length > 60) state.previewConsoleLogs.shift();
-      const box = document.getElementById("previewConsoleBody");
-      const badge = document.getElementById("previewConsoleCount");
-      if (badge) badge.textContent = state.previewConsoleLogs.length;
-      if (box) {
-        const cls = ev.data.level === "error" ? "console-err" : ev.data.level === "warn" ? "console-warn" : "console-info";
-        const row = document.createElement("div");
-        row.className = `console-line ${cls}`;
-        row.textContent = `[${new Date().toLocaleTimeString()}] ${ev.data.text}`;
-        box.appendChild(row);
-        box.scrollTop = box.scrollHeight;
-      }
-    });
-  }
-
-  return `
-    <div class="wevlo-card p-3.5 flex flex-wrap justify-between items-center gap-2">
-      <b class="text-sm truncate">${escapeHtmlAttr(proj.name)}</b>
-      <div class="flex items-center gap-2">
-        <button onclick="state.previewConsoleOpen=!state.previewConsoleOpen; render()" class="px-3 py-1.5 rounded-xl surface-soft border border-soft text-xs font-bold flex items-center gap-1.5">
-          <span>&gt;_ Console</span>
-          <span id="previewConsoleCount" class="px-1.5 py-0.5 rounded-full bg-violet-600 text-white text-[10px]">${state.previewConsoleLogs.length}</span>
-        </button>
-        <div class="flex gap-1 surface-soft p-1 rounded-2xl border border-soft">
-          ${["phone", "tablet", "desktop"].map((d) => `<button onclick="state.previewConsoleLogs=[]; state.previewDevice='${d}';render()" class="px-3 py-1.5 rounded-xl text-xs font-bold capitalize ${state.previewDevice === d ? "btn-purple" : "text-muted"}">${d}</button>`).join("")}
-        </div>
-      </div>
-    </div>
-    <div class="flex justify-center">
-      <iframe class="${w} w-full h-[500px] bg-white rounded-[32px] border-[6px] border-slate-900 shadow-2xl" srcdoc="${escapeHtmlAttr(doc)}"></iframe>
-    </div>
-    ${state.previewConsoleOpen ? `
-    <div class="wevlo-card overflow-hidden">
-      <div class="px-4 py-2.5 bg-[#17142e] text-white flex justify-between items-center text-xs font-bold">
-        <span>Live JavaScript Console</span>
-        <button onclick="state.previewConsoleLogs=[]; render()" class="text-rose-400">Clear</button>
-      </div>
-      <div id="previewConsoleBody" class="console-panel max-h-48 overflow-y-auto">
-        ${state.previewConsoleLogs.length === 0 ? `<div class="console-line text-slate-500">No console logs yet...</div>` : state.previewConsoleLogs.map((l) => `<div class="console-line ${l.level === "error" ? "console-err" : l.level === "warn" ? "console-warn" : "console-info"}">[${escapeHtmlAttr(l.time)}] ${escapeHtmlAttr(l.text)}</div>`).join("")}
-      </div>
-    </div>` : ""}`;
-}
-
-function renderSettings() {
-  const pr = state.profile;
-  const ai = getAiConfig();
-  return `
-    <div class="space-y-4 max-w-2xl mx-auto">
-      <!-- Developer Profile -->
-      <div class="wevlo-card p-5 space-y-4 text-xs">
-        <div class="flex items-center gap-3 pb-2 border-b border-soft">
-          <span class="w-10 h-10 rounded-2xl icon-box-purple flex items-center justify-center"><i data-lucide="user" class="w-5 h-5"></i></span>
-          <div>
-            <h1 class="text-base font-extrabold">Developer Profile</h1>
-            <p class="text-[11px] text-muted">Default identity for new Android apps</p>
-          </div>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="font-bold text-muted">Developer Name</label>
-            <input value="${escapeHtmlAttr(pr.name || "")}" placeholder="Enter your name" oninput="state.profile.name=this.value" class="studio-input w-full mt-1 border border-soft rounded-2xl px-4 py-2.5 bg-transparent"/>
-          </div>
-          <div>
-            <label class="font-bold text-muted">Default Package Prefix</label>
-            <input value="${escapeHtmlAttr(pr.pkgPrefix || "com.wevlo")}" placeholder="com.mycompany" oninput="state.profile.pkgPrefix=this.value" class="studio-input w-full mt-1 border border-soft rounded-2xl px-4 py-2.5 bg-transparent font-mono"/>
-          </div>
-        </div>
-        <button onclick="saveUserProfile()" class="w-full sm:w-auto btn-purple px-6 py-3 rounded-2xl font-bold">Save Profile</button>
-      </div>
-
-      <!-- AI Assistant Settings -->
-      <div class="wevlo-card p-5 space-y-4 text-xs">
-        <div class="flex items-center gap-3 pb-2 border-b border-soft">
-          <span class="w-10 h-10 rounded-2xl ai-pill flex items-center justify-center"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
-          <div>
-            <h2 class="text-base font-extrabold">AI Code Assistant &amp; Error Fixer</h2>
-            <p class="text-[11px] text-muted">Use your own free Gemini, Groq, or OpenAI API Key</p>
-          </div>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="font-bold text-muted">AI Provider</label>
-            <select id="aiProvSel" onchange="const m=document.getElementById('aiModelInp'); if(m) m.value=this.value==='gemini'?'gemini-2.5-flash':this.value==='groq'?'llama-3.3-70b-versatile':'gpt-4o-mini';" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-bold">
-              <option value="gemini" ${ai.provider === "gemini" ? "selected" : ""}>Google Gemini</option>
-              <option value="groq" ${ai.provider === "groq" ? "selected" : ""}>Groq (Llama 3.3)</option>
-              <option value="openai" ${ai.provider === "openai" ? "selected" : ""}>OpenAI (GPT)</option>
-            </select>
-          </div>
-          <div>
-            <label class="font-bold text-muted">Model Name</label>
-            <input id="aiModelInp" value="${escapeHtmlAttr(ai.model || "gemini-2.5-flash")}" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-mono"/>
-          </div>
-          <div class="sm:col-span-2">
-            <label class="font-bold text-muted">API Key (Stored Locally Only)</label>
-            <input id="aiKeyInp" type="password" value="${escapeHtmlAttr(ai.apiKey || "")}" placeholder="AIza... or gsk_... or sk-..." class="studio-input w-full mt-1 border border-soft rounded-2xl px-4 py-2.5 bg-transparent font-mono"/>
-          </div>
-        </div>
-        <button onclick="saveAiSettings()" class="w-full sm:w-auto ai-pill px-6 py-3 rounded-2xl font-bold">Save AI Key</button>
-      </div>
-
-      <!-- Firebase Cloud Sync & Full Studio Backup -->
-      <div class="wevlo-card p-5 space-y-3.5 text-xs">
-        <div class="flex items-center justify-between pb-2 border-b border-soft">
-          <div>
-            <h2 class="text-base font-extrabold">Cloud Sync &amp; Studio Backup</h2>
-            <p class="text-[11px] text-muted">${state.lastCloudSync ? `Last synced: ${escapeHtmlAttr(state.lastCloudSync)}` : "Sync projects to Firebase or export .json backup"}</p>
-          </div>
-          <span class="px-2.5 py-1 rounded-full text-[10px] font-extrabold ${state.user ? "bg-emerald-500/15 text-emerald-600" : "bg-amber-500/15 text-amber-600"}">${state.user ? "SIGNED IN" : "LOCAL"}</span>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button onclick="pushToFirebaseCloud()" class="btn-purple py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2"><i data-lucide="cloud-upload" class="w-4 h-4"></i> Push to Cloud (Firestore)</button>
-          <button onclick="pullFromFirebaseCloud()" class="surface-soft border border-soft py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2"><i data-lucide="cloud-download" class="w-4 h-4 text-sky-500"></i> Pull from Cloud</button>
-          <button onclick="exportStudioBackupJson()" class="surface-soft border border-soft py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2"><i data-lucide="download" class="w-4 h-4 text-emerald-500"></i> Export Backup (.json)</button>
-          <label class="surface-soft border border-soft py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 cursor-pointer"><i data-lucide="upload" class="w-4 h-4 text-violet-600"></i> Restore Backup (.json)<input type="file" accept=".json" class="hidden" onchange="importStudioBackupJson(event)" /></label>
-        </div>
-      </div>
-
-      <!-- Accounts & Cloud Connections -->
-      <div class="wevlo-card p-5 space-y-3 text-xs">
-        <h2 class="text-base font-extrabold pb-2 border-b border-soft">Accounts &amp; Cloud Connections</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button onclick="loginWithGithub()" class="surface-soft border border-soft py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition"><i data-lucide="github" class="w-4 h-4"></i> Connect GitHub (OAuth)</button>
-          <button onclick="openGhTokenModal()" class="surface-soft border border-soft py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition"><i data-lucide="key" class="w-4 h-4 text-violet-600"></i> GitHub via Token</button>
-          <button onclick="loginWithGoogle()" class="surface-soft border border-soft py-3 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition">Continue with Google</button>
-          <button onclick="openEmailAuthModal()" class="border border-violet-500/40 bg-violet-500/10 text-violet-700 py-3 px-4 rounded-2xl font-bold active:scale-[0.98] transition">Email / Password</button>
-        </div>
-        <button onclick="confirmLogout()" class="w-full border border-rose-500/30 bg-rose-500/5 text-rose-600 py-3 rounded-2xl font-bold mt-2 active:scale-[0.98] transition">Disconnect / Sign Out</button>
-      </div>
-    </div>`;
-}
-
-// ======================================================
-// 8. Bindings & Router
-// ======================================================
-window.openStudioLanguage = (lang) => {
-  state.newRepoLang = lang;
-  state.ghNewProjModalOpen = true;
-  state.ghIdeOpen = false;
-  window.navigate("#/github-build");
-};
-
-window.openProjectInEditor = (id) => {
-  state.activeProjectId = id;
-  saveProjects();
-  window.navigate("#/editor");
-};
-window.openProjectInPreview = (id) => {
-  state.activeProjectId = id;
-  state.previewConsoleLogs = [];
-  saveProjects();
-  window.navigate("#/preview");
-};
-window.openProjectInBuild = (id) => {
-  state.activeProjectId = id;
-  saveProjects();
-  window.navigate("#/build");
-};
-window.updateActiveProjBuildField = (id, key, val) => {
-  const proj = state.projects.find((p) => p.id === id);
-  if (!proj) return;
-  proj[key] = val;
-  saveProjects();
-};
-window.confirmDeleteProject = (id) =>
-  openConfirmModal({
-    title: "Delete Project?",
-    message: "Delete this project?",
-    onConfirm: () => {
-      state.projects = state.projects.filter((p) => p.id !== id);
-      if (state.activeProjectId === id) {
-        state.activeProjectId = state.projects[0]?.id || null;
-      }
-      saveProjects();
-      window.render();
-    }
-  });
-window.updateW2A = (k, v) => {
-  state.web2app[k] = v;
-  if (k === "appName") {
-    const el = document.getElementById("mockAppName");
-    const wel = document.getElementById("mockWelcome");
-    if (el) el.textContent = v;
-    if (wel) wel.textContent = "Welcome to " + v;
-    if (!state.web2app.pkgEdited) {
-      const prefix = sanitizePkgId(state.profile?.pkgPrefix || "com.wevlo", "com.wevlo");
-      const nextPkg = `${prefix}.${slugifyPkgPart(v, "webapp")}`;
-      state.web2app.pkgName = nextPkg;
-      const pkgEl = document.getElementById("w2aPkgInput");
-      if (pkgEl) pkgEl.value = nextPkg;
-    }
-  } else if (k === "url") {
-    const uEl = document.getElementById("mockUrl");
-    if (uEl) uEl.textContent = v;
-  }
-};
-
-window.startWeb2AppBuild = () => {
-  const w = state.web2app;
-  const javaSource = generateProWebViewJavaSource({
-    mode: "url",
-    url: w.url || "https://example.com",
-    appName: w.appName || "My Web App",
-    jsEnabled: true,
-    domStorage: true,
-    fileUpload: w.fileUpload !== false,
-    downloadMgr: w.downloadMgr !== false,
-    offlinePage: w.offlinePage !== false,
-    pullRefresh: w.pullRefresh !== false,
-    externalLinks: w.externalLinks !== false,
-    bottomNav: !!w.bottomNav
-  });
-
-  runGithubApkPipeline({
-    repoName: "wevlo-" + slugifyPkgPart(w.appName, "webapp"),
-    appName: w.appName || "My Web App",
-    pkgName: w.pkgName,
-    versionName: w.versionName || "1.0.0",
-    versionCode: w.versionCode || 1,
-    fullscreen: !!w.fullscreen,
-    autoBump: w.autoBump !== false,
-    forceUpdate: !!w.forceUpdate,
-    permissions: [],
-    onVersionBumped: (vn, vc) => {
-      w.versionName = vn;
-      w.versionCode = vc;
-      const vnEl = document.getElementById("w2aVerName");
-      const vcEl = document.getElementById("w2aVerCode");
-      if (vnEl) vnEl.value = vn;
-      if (vcEl) vcEl.value = vc;
-    },
-    javaSource,
-    logElId: "w2aLog"
-  });
-};
-
-window.buildProjectToApk = (id) => {
-  const proj = state.projects.find((p) => p.id === id);
-  if (!proj) return;
-  let htmlBody = proj.html || "";
-  let cssBody = proj.css || "";
-  let jsBody = proj.js || "";
-  if (Array.isArray(proj.files) && proj.files.length > 0) {
-    const htmlFile = proj.files.find((f) => f.name === "index.html") || proj.files.find((f) => f.name.endsWith(".html"));
-    if (htmlFile) htmlBody = htmlFile.content || "";
-    const cssFiles = proj.files.filter((f) => f.name.endsWith(".css"));
-    if (cssFiles.length) cssBody = cssFiles.map((f) => f.content || "").join("\n");
-    const jsFiles = proj.files.filter((f) => f.name.endsWith(".js"));
-    if (jsFiles.length) jsBody = jsFiles.map((f) => f.content || "").join("\n");
-  }
-  const fullHtml = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${cssBody}</style></head><body>${htmlBody}<script>${jsBody}<\/script></body></html>`;
-  const htmlB64 = toBase64(fullHtml);
-  const b = state.buildConfig;
-
-  const selectedPerms = [];
-  const runtimePerms = [];
-  if (b.permCamera) { selectedPerms.push("android.permission.CAMERA"); runtimePerms.push("android.permission.CAMERA"); }
-  if (b.permLocation) { selectedPerms.push("android.permission.ACCESS_FINE_LOCATION"); runtimePerms.push("android.permission.ACCESS_FINE_LOCATION"); }
-  if (b.permAudio) { selectedPerms.push("android.permission.RECORD_AUDIO"); runtimePerms.push("android.permission.RECORD_AUDIO"); }
-  if (b.permStorage) { selectedPerms.push("android.permission.READ_MEDIA_IMAGES"); runtimePerms.push("android.permission.READ_MEDIA_IMAGES"); }
-  if (b.permNotify) { selectedPerms.push("android.permission.POST_NOTIFICATIONS"); runtimePerms.push("android.permission.POST_NOTIFICATIONS"); }
-
-  const javaSource = generateProWebViewJavaSource({
-    mode: "html",
-    htmlBase64: htmlB64,
-    appName: proj.appName || proj.name,
-    jsEnabled: !!b.jsEnabled,
-    domStorage: !!b.domStorage,
-    fileUpload: !!b.fileUpload,
-    downloadMgr: !!b.downloadMgr,
-    offlinePage: !!b.offlinePage,
-    pullRefresh: !!b.pullRefresh,
-    externalLinks: !!b.externalLinks,
-    bottomNav: false,
-    runtimePerms
-  });
-
-  const repoInput = document.getElementById("bRepoName")?.value.trim() || proj.repoName || `wevlo-${proj.name}`;
-  runGithubApkPipeline({
-    repoName: repoInput,
-    appName: proj.appName || proj.name,
-    pkgName: proj.pkgName || b.pkgName,
-    versionName: proj.versionName || "1.0.0",
-    versionCode: proj.versionCode || 1,
-    fullscreen: !!b.fullscreen,
-    autoBump: b.autoBump !== false,
-    forceUpdate: !!b.forceUpdate,
-    permissions: selectedPerms,
-    onVersionBumped: (vn, vc) => {
-      proj.versionName = vn;
-      proj.versionCode = vc;
-      saveProjects();
-      const vnEl = document.getElementById("bVerName");
-      const vcEl = document.getElementById("bVerCode");
-      if (vnEl) vnEl.value = vn;
-      if (vcEl) vcEl.value = vc;
-    },
-    javaSource,
-    logElId: "buildProjLog"
-  });
-};
-
-window.cloneTemplate = (idOrName) => {
-  const list = window.WEVLO_WEB_TEMPLATES || [];
-  const tpl = list.find((t) => t.id === idOrName || t.name === idOrName);
-  const name = tpl?.name || idOrName;
-  const slug = slugifyPkgPart(name, "template");
-  const prefix = sanitizePkgId(state.profile?.pkgPrefix || "com.wevlo", "com.wevlo");
-  const html = tpl?.html || `<h1>${name}</h1>`;
-  const css = tpl?.css || `body{font-family:sans-serif;text-align:center;padding:30px}`;
-  const js = tpl?.js || ``;
-
-  state.projects.unshift({
-    id: "proj_" + Date.now(),
-    name,
-    type: "multifile",
-    pkgName: `${prefix}.${slug}`,
-    versionName: "1.0.0",
-    versionCode: 1,
-    html,
-    css,
-    js,
-    files: [
-      { name: "index.html", lang: "HTML", content: `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${name}</title>\n</head>\n<body>\n${html}\n</body>\n</html>` },
-      { name: "styles.css", lang: "CSS", content: css },
-      { name: "script.js", lang: "JS", content: js }
-    ],
-    updatedAt: new Date().toLocaleDateString()
-  });
-  state.activeProjectId = state.projects[0].id;
-  saveProjects();
-  addActivity(`Cloned template "${name}"`);
-  window.navigate("#/editor");
-};
-
-window.saveUserProfile = () => {
-  state.profile.pkgPrefix = sanitizePkgId(state.profile.pkgPrefix, "com.wevlo");
-  localStorage.setItem("wevlo_profile", JSON.stringify(state.profile));
-  updateAccountUI();
-  window.showToast("Profile saved!", "success");
-};
-
-window.saveAiSettings = () => {
-  const provider = document.getElementById("aiProvSel")?.value || "gemini";
-  const model = document.getElementById("aiModelInp")?.value.trim() || "gemini-2.5-flash";
-  const apiKey = document.getElementById("aiKeyInp")?.value.trim() || "";
-  saveAiConfig({ provider, model, apiKey });
-  window.showToast("AI Settings saved locally!", "success");
-};
-
-window.pushToFirebaseCloud = async () => {
-  if (!state.user) {
-    window.showToast("Sign in with Google or Email first!", "error");
-    return window.openEmailAuthModal();
-  }
-  try {
-    window.showToast("Syncing workspace to Firestore...", "info");
-    const ts = await syncWorkspaceToCloud(fbApp, state.user, state);
-    state.lastCloudSync = new Date(ts).toLocaleString();
-    localStorage.setItem("wevlo_last_sync", state.lastCloudSync);
-    window.render();
-    window.showToast("✓ Workspace synced to Cloud!", "success");
-  } catch (err) {
-    window.showToast("Cloud sync failed: " + err.message, "error");
-  }
-};
-
-window.pullFromFirebaseCloud = async () => {
-  if (!state.user) {
-    window.showToast("Sign in with Google or Email first!", "error");
-    return window.openEmailAuthModal();
-  }
-  try {
-    window.showToast("Fetching workspace from Firestore...", "info");
-    const data = await pullWorkspaceFromCloud(fbApp, state.user);
-    if (!data) return window.showToast("No cloud backup found for this account yet!", "info");
-    if (Array.isArray(data.projects)) {
-      const existingIds = new Set(state.projects.map((p) => p.id));
-      data.projects.forEach((p) => { if (!existingIds.has(p.id)) state.projects.push(p); });
-      if (!state.activeProjectId && state.projects[0]) state.activeProjectId = state.projects[0].id;
-      saveProjects();
-    }
-    if (Array.isArray(data.buildHistory) && data.buildHistory.length) {
-      state.buildHistory = data.buildHistory;
-      localStorage.setItem("wevlo_build_history", JSON.stringify(state.buildHistory));
-    }
-    if (data.profile) {
-      state.profile = { ...state.profile, ...data.profile };
-      localStorage.setItem("wevlo_profile", JSON.stringify(state.profile));
-    }
-    state.lastCloudSync = new Date().toLocaleString();
-    localStorage.setItem("wevlo_last_sync", state.lastCloudSync);
-    window.render();
-    window.showToast("✓ Cloud workspace pulled & merged!", "success");
-  } catch (err) {
-    window.showToast("Pull failed: " + err.message, "error");
-  }
-};
-
-window.__genPgTxt = () => generatePrivacyPolicyText(state.privGen || {});
-window.openQrShareModal = openQrShareModal;
-
-window.state = state;
-window.render = function render() {
-  renderHeaderAndNav();
-
-  const isFullIde =
-    (state.route === "#/editor" && !!getActiveProject()) ||
-    (state.route === "#/github-build" && !!state.ghIdeOpen && !!state.selectedGhRepo);
-
-  const headerEl = document.querySelector("header");
-  const sidebarEl = document.getElementById("sidebar");
-  const bnavEl = document.querySelector("nav.fixed");
-  const c = document.getElementById("appContent");
-  if (headerEl) headerEl.classList.toggle("hidden", isFullIde);
-  if (sidebarEl) sidebarEl.classList.toggle("lg:hidden", isFullIde);
-  if (bnavEl) bnavEl.classList.toggle("hidden", isFullIde);
-  if (c?.parentElement) c.parentElement.className = isFullIde ? "flex-1 flex flex-col min-w-0" : "flex-1 flex flex-col min-w-0 pb-28 lg:pb-8";
-  if (c) c.className = isFullIde ? "w-full min-h-screen p-0" : "max-w-5xl w-full mx-auto px-3.5 sm:px-5 py-4 sm:py-5 space-y-4 sm:space-y-5";
-
-  const extraHtml = renderExtraPages({
-    state,
-    saveProjects,
-    navigate: window.navigate,
-    showToast: window.showToast,
-    render: window.render,
-    addActivity,
-    openConfirmModal
-  });
-  if (extraHtml) {
-    c.innerHTML = extraHtml;
-  } else {
-    switch (state.route) {
-      case "#/projects":
-        c.innerHTML = renderProjects();
-        break;
-      case "#/editor":
-        c.innerHTML = renderProCodeEditor({
-          state,
-          saveProjects,
-          navigate: window.navigate,
-          showToast: window.showToast,
-          render: window.render,
-          openNewProjectModal: window.openNewProjectModal
-        });
-        break;
-      case "#/build":
-        c.innerHTML = renderBuildApk();
-        break;
-      case "#/web2app":
-        c.innerHTML = renderWeb2App();
-        break;
-      case "#/github-build":
-        c.innerHTML = renderProGithubBuild({
-          state,
-          ghFetch,
-          showToast: window.showToast,
-          render: window.render,
-          navigate: window.navigate,
-          confirmLogout: window.confirmLogout,
-          loginWithGithub: window.loginWithGithub,
-          loadGithubRepos: window.loadGithubRepos
-        });
-        break;
-      case "#/templates":
-        c.innerHTML = renderTemplates();
-        break;
-      case "#/preview":
-        c.innerHTML = renderPreview();
-        break;
-      case "#/settings":
-        c.innerHTML = renderSettings();
-        break;
-      default:
-        c.innerHTML = renderDashboard();
-    }
-  }
-  if (window.lucide) window.lucide.createIcons();
-};
-
-if (state.githubToken) window.loadGithubRepos().then(() => window.render());
-else window.render();
-// === END: app.js — PART 4 OF 4 ===
+// === END: app.js — PART 2 OF 3 ===
