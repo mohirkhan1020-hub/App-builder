@@ -1,5 +1,5 @@
-// === START OF FILE: studio-tools.js ===
-// Cursor-Style Autonomous Streaming Multi-Provider AI + QR, Icon Pack, Formatter & Privacy Tools
+// === START OF FILE: studio-tools.js — PART 1 OF 2 ===
+// Pro Cursor-Grade AI Engine (32K Output + Anti-White-Screen Rules + Complete Code Enforcement)
 
 let currentQrUrl = "";
 
@@ -264,18 +264,20 @@ export function extractImportantErrorLines(rawLog = "") {
   }
   return Array.from(new Set(hits)).slice(0, 40);
 }
+// === END OF FILE: studio-tools.js — PART 1 OF 2 ===
+// === START OF FILE: studio-tools.js — PART 2 OF 2 ===
 
 // ======================================================
-// Universal High-Speed AI Engine (2026 Models + Streaming + Abort)
+// Universal High-Speed AI Engine (2026 Models + 32K Output + Auto-Continue + Anti-White-Screen)
 // ======================================================
 export const AI_PROVIDERS = [
   {
     id: "gemini",
-    name: "Google AI Studio (Gemini) — Super Fast",
-    defaultModel: "gemini-4-hydrogen",
+    name: "Google AI Studio (Gemini) — Pro Coding",
+    defaultModel: "gemini-4-neon",
     models: [
-      "gemini-4-hydrogen",
       "gemini-4-neon",
+      "gemini-4-hydrogen",
       "gemini-4-carbon",
       "gemini-3.8-flash",
       "gemini-3.5-flash-lite"
@@ -301,6 +303,7 @@ export const AI_PROVIDERS = [
       "deepseek/deepseek-chat-v3-0324:free",
       "qwen/qwen-2.5-coder-32b-instruct:free",
       "meta-llama/llama-3.3-70b-instruct:free",
+      "google/gemini-4-neon",
       "google/gemini-4-hydrogen",
       "openai/gpt-4o-mini"
     ],
@@ -329,8 +332,8 @@ export const AI_PROVIDERS = [
   {
     id: "anthropic",
     name: "Anthropic Claude",
-    defaultModel: "claude-3-5-haiku-latest",
-    models: ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"],
+    defaultModel: "claude-3-5-sonnet-latest",
+    models: ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"],
     keyHint: "sk-ant-...",
     keyUrl: "https://console.anthropic.com/settings/keys",
     baseUrl: "https://api.anthropic.com/v1/messages"
@@ -353,7 +356,7 @@ export function getAiConfig() {
     const raw = JSON.parse(localStorage.getItem("wevlo_ai_config") || "null");
     if (raw && raw.provider) {
       if (raw.provider === "gemini" && (DEPRECATED_MODELS.has(raw.model) || !raw.model)) {
-        raw.model = "gemini-4-hydrogen";
+        raw.model = "gemini-4-neon";
       }
       return raw;
     }
@@ -361,14 +364,14 @@ export function getAiConfig() {
   return {
     provider: "gemini",
     apiKey: "",
-    model: "gemini-4-hydrogen",
+    model: "gemini-4-neon",
     baseUrl: ""
   };
 }
 
 export function saveAiConfig(cfg) {
   if (cfg.provider === "gemini" && DEPRECATED_MODELS.has(cfg.model)) {
-    cfg.model = "gemini-4-hydrogen";
+    cfg.model = "gemini-4-neon";
   }
   localStorage.setItem("wevlo_ai_config", JSON.stringify(cfg));
 }
@@ -474,16 +477,29 @@ export function extractMultiFilesFromAi(text = "") {
     return fenceM ? fenceM[1].trim() : trimmed;
   };
 
-  // 1. Primary Cursor Agent tag parser
+  // 1. Complete ===FILE:...=== ... ===END_FILE=== blocks
   const tagRegex = /===FILE:\s*([^\n=]+?)===\s*\n([\s\S]*?)===END_FILE===/g;
   let match;
+  let lastEndIdx = 0;
   while ((match = tagRegex.exec(text)) !== null) {
     const path = match[1].trim().replace(/^\/+/, "");
     const content = cleanFences(match[2]);
     if (path && content !== undefined) filesMap.set(path, content);
+    lastEndIdx = tagRegex.lastIndex;
   }
 
-  // 2. Fallback markdown code fence parser
+  // 2. Recover trailing unclosed ===FILE: ...=== block if stream cut off before ===END_FILE===
+  const tail = text.slice(lastEndIdx);
+  const unclosedM = tail.match(/===FILE:\s*([^\n=]+?)===\s*\n([\s\S]+)$/);
+  if (unclosedM) {
+    const path = unclosedM[1].trim().replace(/^\/+/, "");
+    const content = cleanFences(unclosedM[2].replace(/===END_FILE===\s*$/, ""));
+    if (path && content.length > 5 && !filesMap.has(path)) {
+      filesMap.set(path, content);
+    }
+  }
+
+  // 3. Fallback markdown code fence parser
   if (filesMap.size === 0) {
     const blockRegex = /(?:^|\n)([^\n]*?)\n```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
     while ((match = blockRegex.exec("\n" + text)) !== null) {
@@ -516,22 +532,18 @@ export function extractMultiFilesFromAi(text = "") {
   }));
 }
 
-// Cleanly separates human-readable Cursor Agent explanation from file payload blocks
 export function parseAiAgentResponse(rawText = "") {
   const files = extractMultiFilesFromAi(rawText);
   let summaryText = String(rawText || "");
 
-  // Strip complete ===FILE:...===END_FILE=== blocks so chat bubbles stay clean & readable
   summaryText = summaryText.replace(/===FILE:\s*[^\n=]+?===\s*\n[\s\S]*?===END_FILE===/g, "").trim();
 
-  // Strip partial trailing ===FILE:... while still streaming
   const partialIdx = summaryText.indexOf("===FILE:");
   const streamingFile = partialIdx >= 0 ? summaryText.slice(partialIdx).match(/===FILE:\s*([^\n=]+)/)?.[1]?.trim() : "";
   if (partialIdx >= 0) {
     summaryText = summaryText.slice(0, partialIdx).trim();
   }
 
-  // Detect optional agent directive tags
   const wantsPreview = /===ACTION:\s*PREVIEW===/i.test(rawText);
   const wantsBuildApk = /===ACTION:\s*BUILD_APK===/i.test(rawText);
   summaryText = summaryText.replace(/===ACTION:\s*[A-Z_]+===/gi, "").trim();
@@ -545,7 +557,6 @@ export function parseAiAgentResponse(rawText = "") {
   };
 }
 
-// Safe lightweight Markdown-to-HTML formatter for Cursor Agent bubbles
 export function formatAiMarkdownSafe(text = "") {
   const esc = (s) =>
     String(s || "")
@@ -555,58 +566,60 @@ export function formatAiMarkdownSafe(text = "") {
       .replace(/"/g, "&quot;");
 
   let html = esc(text);
-
-  // Code blocks ```lang ... ```
-  html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    return `<pre class="cursor-md-pre"><code>${code.trim()}</code></pre>`;
-  });
-
-  // Headings
+  html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => `<pre class="cursor-md-pre"><code>${code.trim()}</code></pre>`);
   html = html.replace(/^###\s+(.+)$/gm, `<h4 class="font-extrabold text-purple-300 text-xs mt-2 mb-1">$1</h4>`);
   html = html.replace(/^##\s+(.+)$/gm, `<h3 class="font-extrabold text-white text-sm mt-2 mb-1">$1</h3>`);
-
-  // Bold & inline code
   html = html.replace(/\*\*([^*\n]+)\*\*/g, `<strong class="font-extrabold text-white">$1</strong>`);
   html = html.replace(/`([^`\n]+)`/g, `<code class="px-1.5 py-0.5 rounded bg-black/35 text-sky-300 font-mono text-[11px]">$1</code>`);
-
-  // Bullet lists
   html = html.replace(/^(?:•|-|\*)\s+(.+)$/gm, `<div class="flex items-start gap-1.5 my-0.5"><span class="text-violet-400">•</span><span>$1</span></div>`);
-
   return html;
 }
 
 export function getCursorSystemPrompt({ mode = "builder", fileContext = "" } = {}) {
-  const baseRole = `You are Wevlo Cursor AI — an elite autonomous software engineer & full-stack app builder inside Wevlo Studio.
+  const baseRole = `You are a Principal Full-Stack & Android Mobile Engineer (identical in quality, completeness, and UI polish to top-tier AI coding assistants).
 Reply in the exact language the user writes (Bengali, Banglish, or English).
-Keep your explanation brief, friendly, and clear (what you planned, created, or fixed).`;
+NEVER generate half-baked skeletons, "// TODO", "// add rest here", or blank screens. Every single app you build MUST be 100% functional, visually rich, interactive, and bug-free on first launch.`;
 
   if (mode === "inline") {
     return `${baseRole}
 MODE: INLINE FILE EDITOR (Cursor Ctrl+K).
-Return a concise 1-line summary, followed by ONE complete updated file inside standard markdown code fences (\`\`\`lang ... \`\`\`) or ===FILE: path=== ... ===END_FILE===.
-Always preserve working code and never use placeholders like "// ... existing code".`;
+Write a 1-line summary, then output the COMPLETE updated file inside a code block. Never leave placeholders.`;
+  }
+
+  if (mode === "chat") {
+    return `${baseRole}
+Answer clearly with working examples if helpful.`;
   }
 
   return `${baseRole}
-MODE: AUTONOMOUS CURSOR COMPOSER AGENT.
-You can create whole apps from scratch, edit existing multi-file projects, and auto-fix compiler or runtime bugs!
+MODE: PRODUCTION APP BUILDER & AUTONOMOUS CURSOR COMPOSER.
 
-STRICT OUTPUT RULES FOR CODE CHANGES:
-1. Briefly state your plan in 2-4 crisp bullet points.
-2. Output the COMPLETE, working content (NO "// ... rest of code" placeholders) for every created or modified file using this EXACT format:
+MANDATORY ANTI-WHITE-SCREEN & COMPLETENESS ENGINEERING RULES:
+1. NEVER truncate files or use placeholders ("// ... existing code"). Output 100% complete files from top to bottom using:
 
 ===FILE: path/to/file.ext===
-<complete file code without wrapping backticks>
+<complete working code without markdown backticks>
 ===END_FILE===
 
-3. Use standard project structures:
-   - Web App: index.html, styles.css, script.js (plus any extra .html/.js/.css files needed). Ensure mobile-responsive modern UI, zero console errors, and clean interactive UX.
-   - Android Java: settings.gradle, build.gradle, app/build.gradle, app/src/main/AndroidManifest.xml, app/src/main/res/layout/activity_main.xml, app/src/main/res/values/strings.xml, app/src/main/java/com/wevlo/app/MainActivity.java.
-   - Kotlin: build.gradle, app/build.gradle, app/src/main/AndroidManifest.xml, app/src/main/java/com/wevlo/app/MainActivity.kt.
-   - Flutter: pubspec.yaml, lib/main.dart.
-   - Python Kivy: main.py, buildozer.spec.
-4. Do NOT leave broken imports, missing permissions, or syntax errors.
-${fileContext ? `\nCURRENT WORKSPACE CONTEXT:\n${fileContext}` : ""}`;
+2. FOR WEB APPS (index.html, styles.css, script.js):
+   - Deliver a rich, modern, mobile-responsive UI (clean gradients/cards, crisp typography, smooth transitions, icons/emojis, interactive controls).
+   - Pre-populate realistic sample data or initial state on first load so the screen NEVER looks empty or blank.
+   - Link files properly (<link rel="stylesheet" href="styles.css" /> in <head>, <script src="script.js"></script> at end of <body>).
+   - Wrap localStorage calls in try/catch so it never crashes in sandboxed WebViews.
+   - Ensure zero undefined variables or runtime JS errors.
+
+3. FOR ANDROID JAVA / KOTLIN APPS (ZERO WHITE SCREEN GUARANTEE):
+   - CHECK PACKAGE NAME: If workspace context specifies a package name / namespace (e.g. com.xxx.yyy), use THAT EXACT package in MainActivity, app/build.gradle (namespace & applicationId), and AndroidManifest.xml! If creating a new Java app, use "com.wevlo.app" consistently across ALL files (app/src/main/java/com/wevlo/app/MainActivity.java, app/build.gradle, AndroidManifest.xml).
+   - NEVER use AppCompatActivity or Theme.Material3 / Theme.AppCompat UNLESS you explicitly include "implementation 'androidx.appcompat:appcompat:1.7.0'" AND "implementation 'com.google.android.material:material:1.12.0'" in app/build.gradle AND use "@style/Theme.MaterialComponents.DayNight.NoActionBar" (or define a valid Theme.AppCompat style). Even simpler & crash-proof: either include those dependencies properly, OR extend android.app.Activity with "@android:style/Theme.DeviceDefault.Light.NoActionBar" and rich styled programmatic/XML views!
+   - IF BUILDING A WEBVIEW/HTML ANDROID APP: ALWAYS create a self-contained single HTML file at "app/src/main/assets/index.html" (with inline <style> and <script> so CSS/JS NEVER fail to load offline!) AND configure MainActivity with:
+     setContentView(webView); webView.getSettings().setJavaScriptEnabled(true); webView.getSettings().setDomStorageEnabled(true); webView.getSettings().setAllowFileAccess(true); webView.setWebChromeClient(new WebChromeClient()); webView.setWebViewClient(new WebViewClient()); webView.loadUrl("file:///android_asset/index.html");
+   - IF BUILDING NATIVE XML ANDROID UI: ALWAYS call setContentView(R.layout.activity_main); and verify EVERY R.id.* referenced in Java/Kotlin exists in res/layout/activity_main.xml, and ALWAYS include res/values/strings.xml with app_name!
+   - ALWAYS include complete settings.gradle, build.gradle (without conflicting allprojects repositories!), gradle.properties, app/build.gradle, AndroidManifest.xml (with android:exported="true" on LAUNCHER activity), and .github/workflows/wevlo-build.yml using Node 24 actions (actions/checkout@v6, actions/setup-java@v5, gradle/actions/setup-gradle@v6 with cache-disabled: true, actions/upload-artifact@v6).
+
+4. FOR FLUTTER APPS:
+   - Output complete pubspec.yaml and complete lib/main.dart with Material 3 (useMaterial3: true), interactive StatefulWidget state, and clean UI.
+
+${fileContext ? `\nCURRENT WORKSPACE CONTEXT (READ CAREFULLY BEFORE WRITING CODE):\n${fileContext}` : ""}`;
 }
 
 function parseDataUrlParts(dataUrl = "") {
@@ -615,33 +628,19 @@ function parseDataUrlParts(dataUrl = "") {
   return { mimeType: m[1], base64: m[2] };
 }
 
-// ======================================================
-// ULTRA-FAST SSE STREAMING AI ENGINE (With AbortSignal)
-// ======================================================
-export async function streamStudioAIChat(messages = [], systemPrompt = "", onChunk = null, overrideCfg = null, abortSignal = null) {
-  const cfg = overrideCfg || getAiConfig();
-  const providerId = cfg.provider || "gemini";
-  const provMeta = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
-  const apiKey = (cfg.apiKey || "").trim();
+async function runSingleStreamPass({ providerId, provMeta, cfg, apiKey, messages, systemPrompt, onChunk, abortSignal }) {
+  let passText = "";
+  let finishReason = "";
 
-  if (!apiKey && providerId !== "custom") {
-    throw new Error(`AI API Key সেট করা নেই! Settings-এ গিয়ে ${provMeta.name} API Key দিন।`);
-  }
-
-  const cleanMsgs = (messages || []).filter((m) => (m.text && m.text.trim()) || m.imageDataUrl);
-  if (!cleanMsgs.length) throw new Error("Prompt is empty!");
-
-  let fullResponseText = "";
-
-  // 1. Google Gemini Streaming (Native streamGenerateContent with alt=sse)
+  // 1. Google Gemini Native SSE Streaming (32K Output Tokens)
   if (providerId === "gemini") {
     let model = (cfg.model || provMeta.defaultModel).trim();
-    if (DEPRECATED_MODELS.has(model)) model = "gemini-4-hydrogen";
+    if (DEPRECATED_MODELS.has(model)) model = "gemini-4-neon";
 
     const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
     const url = `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 
-    const contents = cleanMsgs.map((m) => {
+    const contents = messages.map((m) => {
       const parts = [];
       if (m.text) parts.push({ text: m.text });
       if (m.imageDataUrl) {
@@ -657,7 +656,11 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
-        contents
+        contents,
+        generationConfig: {
+          temperature: 0.25,
+          maxOutputTokens: 32768
+        }
       })
     });
 
@@ -687,20 +690,21 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
           if (jsonStr === "[DONE]") continue;
           try {
             const parsed = JSON.parse(jsonStr);
-            const delta = parsed.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
+            const cand = parsed.candidates?.[0];
+            if (cand?.finishReason) finishReason = cand.finishReason;
+            const delta = cand?.content?.parts?.map((p) => p.text).join("") || "";
             if (delta) {
-              fullResponseText += delta;
-              if (onChunk) onChunk(delta, fullResponseText);
+              passText += delta;
+              if (onChunk) onChunk(delta, passText);
             }
           } catch {}
         }
       }
     }
-
-    return fullResponseText;
+    return { text: passText, finishReason };
   }
 
-  // 2. Anthropic Claude Native Messages API (non-SSE fallback wrapped smoothly)
+  // 2. Anthropic Claude Native Messages API
   if (providerId === "anthropic") {
     const endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
     const model = (cfg.model || provMeta.defaultModel).trim();
@@ -715,9 +719,9 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
       },
       body: JSON.stringify({
         model,
-        max_tokens: 8192,
+        max_tokens: 16384,
         system: systemPrompt,
-        messages: cleanMsgs.map((m) => ({
+        messages: messages.map((m) => ({
           role: m.role === "assistant" ? "assistant" : "user",
           content: m.text || ""
         }))
@@ -725,9 +729,10 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error?.message || `Anthropic Error (${res.status})`);
-    fullResponseText = (data.content || []).map((c) => c.text || "").join("");
-    if (onChunk && fullResponseText) onChunk(fullResponseText, fullResponseText);
-    return fullResponseText;
+    passText = (data.content || []).map((c) => c.text || "").join("");
+    finishReason = data.stop_reason || "";
+    if (onChunk && passText) onChunk(passText, passText);
+    return { text: passText, finishReason };
   }
 
   // 3. OpenAI / Groq / OpenRouter / DeepSeek / Custom SSE Streaming
@@ -748,7 +753,7 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
   const visionCapable = ["openai", "openrouter", "custom"].includes(providerId);
   const apiMsgs = [
     { role: "system", content: systemPrompt },
-    ...cleanMsgs.map((m) => {
+    ...messages.map((m) => {
       if (visionCapable && m.imageDataUrl) {
         return {
           role: m.role === "assistant" ? "assistant" : "user",
@@ -762,17 +767,25 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
     })
   ];
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    signal: abortSignal || undefined,
-    headers,
-    body: JSON.stringify({
-      model,
-      messages: apiMsgs,
-      temperature: 0.25,
-      stream: true
-    })
-  });
+  const makeReq = (maxTok) =>
+    fetch(endpoint, {
+      method: "POST",
+      signal: abortSignal || undefined,
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: apiMsgs,
+        temperature: 0.25,
+        ...(maxTok ? { max_tokens: maxTok } : {}),
+        stream: true
+      })
+    });
+
+  let res = await makeReq(16384);
+  if (res.status === 400) {
+    res = await makeReq(8192);
+    if (res.status === 400) res = await makeReq(null);
+  }
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
@@ -800,17 +813,91 @@ export async function streamStudioAIChat(messages = [], systemPrompt = "", onChu
         if (jsonStr === "[DONE]") continue;
         try {
           const parsed = JSON.parse(jsonStr);
-          const delta = parsed.choices?.[0]?.delta?.content || "";
+          const ch = parsed.choices?.[0];
+          if (ch?.finish_reason) finishReason = ch.finish_reason;
+          const delta = ch?.delta?.content || "";
           if (delta) {
-            fullResponseText += delta;
-            if (onChunk) onChunk(delta, fullResponseText);
+            passText += delta;
+            if (onChunk) onChunk(delta, passText);
           }
         } catch {}
       }
     }
   }
 
-  return fullResponseText;
+  return { text: passText, finishReason };
+}
+
+// ======================================================
+// ULTRA-FAST SSE STREAMING WITH AUTOMATIC TRUNCATION RECOVERY
+// ======================================================
+export async function streamStudioAIChat(messages = [], systemPrompt = "", onChunk = null, overrideCfg = null, abortSignal = null) {
+  const cfg = overrideCfg || getAiConfig();
+  const providerId = cfg.provider || "gemini";
+  const provMeta = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
+  const apiKey = (cfg.apiKey || "").trim();
+
+  if (!apiKey && providerId !== "custom") {
+    throw new Error(`AI API Key সেট করা নেই! Settings-এ গিয়ে ${provMeta.name} API Key দিন।`);
+  }
+
+  const cleanMsgs = (messages || []).filter((m) => (m.text && m.text.trim()) || m.imageDataUrl);
+  if (!cleanMsgs.length) throw new Error("Prompt is empty!");
+
+  let combinedText = "";
+  const firstPass = await runSingleStreamPass({
+    providerId,
+    provMeta,
+    cfg,
+    apiKey,
+    messages: cleanMsgs,
+    systemPrompt,
+    onChunk: (d, _p) => {
+      combinedText += d;
+      if (onChunk) onChunk(d, combinedText);
+    },
+    abortSignal
+  });
+
+  if (!combinedText) combinedText = firstPass.text;
+
+  // Auto-Continue up to 2 times if output was truncated mid-code (MAX_TOKENS / length / unclosed ===FILE:)
+  let currentFinish = firstPass.finishReason;
+  for (let cont = 0; cont < 2; cont++) {
+    if (abortSignal?.aborted) break;
+    const hitLimit = /^(MAX_TOKENS|length|max_tokens)$/i.test(currentFinish || "");
+    const hasOpenTag = (combinedText.match(/===FILE:/g) || []).length > (combinedText.match(/===END_FILE===/g) || []).length;
+    if (!hitLimit && !hasOpenTag) break;
+
+    const contMessages = [
+      ...cleanMsgs,
+      { role: "assistant", text: combinedText },
+      { role: "user", text: "You stopped before finishing all files. Continue EXACTLY from the very last character without repeating anything already written, and finish with ===END_FILE===." }
+    ];
+
+    let contChunkAccum = "";
+    const nextPass = await runSingleStreamPass({
+      providerId,
+      provMeta,
+      cfg,
+      apiKey,
+      messages: contMessages,
+      systemPrompt,
+      onChunk: (d, _p) => {
+        contChunkAccum += d;
+        combinedText += d;
+        if (onChunk) onChunk(d, combinedText);
+      },
+      abortSignal
+    });
+    if (!contChunkAccum && nextPass.text) {
+      combinedText += nextPass.text;
+      if (onChunk) onChunk(nextPass.text, combinedText);
+    }
+    currentFinish = nextPass.finishReason;
+  }
+
+  return combinedText;
 }
 
 export async function callStudioAIChat(messages = [], systemPrompt = "", overrideCfg = null) {
