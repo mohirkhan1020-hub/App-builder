@@ -1,5 +1,5 @@
 // === START OF FILE: studio-tools.js ===
-// Multi-Provider AI (Google AI Studio + Free/Paid/Custom APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
+// Multi-Provider AI (Google AI Studio AQ./AIza + Free/Paid/Custom APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
 
 // ======================================================
 // 1. QR Code Share Modal Helpers
@@ -284,7 +284,7 @@ export function extractImportantErrorLines(rawLog = "") {
 }
 
 // ======================================================
-// 6. Universal AI Engine (Google AI Studio + ALL Free & Paid APIs)
+// 6. Universal AI Engine (Google AI Studio AQ./AIza + ALL Free & Paid APIs)
 // ======================================================
 export const AI_PROVIDERS = [
   {
@@ -292,7 +292,7 @@ export const AI_PROVIDERS = [
     name: "Google AI Studio (Gemini) — Free & Paid",
     defaultModel: "gemini-2.5-flash",
     models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash"],
-    keyHint: "AIzaSy...",
+    keyHint: "AQ.Ab8R... or AIzaSy...",
     keyUrl: "https://aistudio.google.com/apikey",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta"
   },
@@ -413,14 +413,17 @@ export async function callStudioAI(
     throw new Error(`AI API Key সেট করা নেই! Settings → AI Assistant-এ গিয়ে আপনার ${provMeta.name} API Key দিন।`);
   }
 
-  // 1. Google AI Studio (Gemini)
+  // 1. Google AI Studio (Gemini — supports both new AQ. keys & legacy AIza keys)
   if (providerId === "gemini") {
     const model = (cfg.model || provMeta.defaultModel).trim();
     const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
-    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey
+      },
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: prompt }] }]
