@@ -3,32 +3,48 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Wevlo App Builder</title>
+    <title>Wevlo Mobile App</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-        body { background: #0f172a; color: #f8fafc; padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; }
-        .card { background: #1e293b; border-radius: 16px; padding: 24px; width: 100%; max-width: 400px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); border: 1px solid #334155; text-align: center; }
-        h1 { font-size: 24px; margin-bottom: 8px; color: #38bdf8; }
-        p { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
-        .btn { background: linear-gradient(135deg, #0284c7, #2563eb); color: white; border: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; cursor: pointer; width: 100%; font-size: 16px; transition: opacity 0.2s; }
-        .btn:active { opacity: 0.8; }
-        .status { margin-top: 15px; font-size: 13px; color: #22c55e; }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+        body { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: #333; min-height: 100vh; display: flex; flex-direction: column; justify-content: space-between; padding: 20px; }
+        .card { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); border-radius: 20px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); margin-bottom: 20px; }
+        h1 { font-size: 24px; color: #1a202c; margin-bottom: 8px; }
+        p { color: #4a5568; font-size: 14px; line-height: 1.5; }
+        .btn { display: inline-block; background: #667eea; color: white; padding: 12px 24px; border-radius: 12px; font-weight: 600; text-align: center; border: none; cursor: pointer; width: 100%; margin-top: 12px; transition: background 0.2s; }
+        .btn:active { transform: scale(0.98); background: #5a67d8; }
+        .status-badge { display: inline-flex; align-items: center; background: #c6f6d5; color: #22543d; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; margin-top: 10px; }
+        .dot { width: 8px; height: 8px; background: #38a169; border-radius: 50%; margin-right: 6px; }
+        footer { text-align: center; color: rgba(255,255,255,0.8); font-size: 12px; padding-bottom: 10px; }
     </style>
 </head>
 <body>
-    <div class="card">
-        <h1>🚀 Wevlo App</h1>
-        <p>Your native hybrid container is fully operational and ready.</p>
-        <button class="btn" onclick="triggerAction()">Tap to Test</button>
-        <div class="status" id="status">Status: Online & Running</div>
+    <div>
+        <div class="card" style="text-align: center; margin-top: 20px;">
+            <div style="font-size: 48px; margin-bottom: 10px;">🚀</div>
+            <h1>Wevlo Production App</h1>
+            <p>Your cloud-built Android application is up and running smoothly with zero crashes.</p>
+            <div class="status-badge"><div class="dot"></div> Online & Synced</div>
+        </div>
+        
+        <div class="card">
+            <h1>Interactive Console</h1>
+            <p id="msg">Tap the button below to trigger live feedback from your embedded engine.</p>
+            <button class="btn" onclick="triggerAction()">Test Interaction</button>
+        </div>
     </div>
+
+    <footer>Powered by Wevlo Studio &bull; v1.0</footer>
+
     <script>
         function triggerAction() {
-            const statusEl = document.getElementById('status');
-            statusEl.textContent = "Status: Interaction Successful! ✨";
-            setTimeout(() => {
-                statusEl.textContent = "Status: Online & Running";
-            }, 3000);
+            const messages = [
+                "⚡ Engine ping successful!",
+                "🛡️ Security protocols active.",
+                "🚀 Cloud deployment synced!",
+                "✨ WebView bridge operating perfectly."
+            ];
+            const randomMsg = messages[Math.floor(Math.random() * messages.length)];
+            document.getElementById('msg').innerText = randomMsg;
         }
     </script>
 </body>
