@@ -16,7 +16,6 @@
         android:id="@+id/bottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="?android:attr/windowBackground"
-        app:menu="@menu/bottom_nav_menu"/>
+        android:background="?android:attr/windowBackground"/>
 
 </LinearLayout>
