@@ -1,5 +1,5 @@
 // === START OF FILE: studio-tools.js ===
-// Auto Live Model Fetcher (Google AI Studio + All Free/Paid APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
+// Multi-Turn AI Chat + Vision + Multi-File App Builder Parser + Auto Model Discovery
 
 // ======================================================
 // 1. QR Code Share Modal Helpers
@@ -284,7 +284,7 @@ export function extractImportantErrorLines(rawLog = "") {
 }
 
 // ======================================================
-// 6. Universal AI Engine + LIVE Auto Model Discovery (Free & Paid)
+// 6. Universal AI Engine + Multi-Turn Chat + Multi-File Parser
 // ======================================================
 export const AI_PROVIDERS = [
   {
@@ -413,7 +413,6 @@ export function saveCachedAiModels(providerId, models) {
   } catch {}
 }
 
-// Live fetch ALL available models directly from the AI Provider using the user's API key!
 export async function fetchAvailableAiModels(overrideCfg = null) {
   const cfg = overrideCfg || getAiConfig();
   const providerId = cfg.provider || "gemini";
@@ -461,7 +460,6 @@ export async function fetchAvailableAiModels(overrideCfg = null) {
         isFree
       };
     });
-    // Put Free models at the very top
     list.sort((a, b) => Number(b.isFree) - Number(a.isFree));
   } else if (providerId === "anthropic") {
     const res = await fetch("https://api.anthropic.com/v1/models", {
@@ -479,7 +477,6 @@ export async function fetchAvailableAiModels(overrideCfg = null) {
       isFree: false
     }));
   } else {
-    // OpenAI-compatible (/models) — Groq, DeepSeek, OpenAI, HuggingFace, Mistral, Custom
     let modelsUrl = (cfg.baseUrl || provMeta.baseUrl).trim().replace(/\/+$/, "");
     if (modelsUrl.endsWith("/chat/completions")) modelsUrl = modelsUrl.replace(/\/chat\/completions$/, "/models");
     else if (!modelsUrl.endsWith("/models")) modelsUrl += "/models";
@@ -510,9 +507,64 @@ export function extractCodeBlockFromAi(text = "") {
   return m ? m[1].trim() : "";
 }
 
-export async function callStudioAI(
-  prompt,
-  systemPrompt = "You are an expert Android, Flutter, Python, and Web developer inside Wevlo Studio. Explain clearly and provide clean, complete working code inside a markdown code block when fixing or generating code.",
+// Parse multi-file output from AI (supports ===FILE: path=== ... ===END_FILE=== AND fenced code blocks with file comments/headings)
+export function extractMultiFilesFromAi(text = "") {
+  const filesMap = new Map();
+
+  const cleanCodeFences = (raw) => {
+    const trimmed = raw.trim();
+    const fenceM = trimmed.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)```$/);
+    return fenceM ? fenceM[1].trim() : trimmed;
+  };
+
+  // 1. Primary strict multi-file markers: ===FILE: path=== ... ===END_FILE===
+  const tagRegex = /===FILE:\s*([^\n=]+?)===\s*\n([\s\S]*?)===END_FILE===/g;
+  let match;
+  while ((match = tagRegex.exec(text)) !== null) {
+    const path = match[1].trim().replace(/^\/+/, "");
+    const content = cleanCodeFences(match[2]);
+    if (path && content !== undefined) filesMap.set(path, content);
+  }
+
+  // 2. Fallback: Markdown code fences with file path hints inside first line or right before block
+  if (filesMap.size === 0) {
+    const blockRegex = /(?:^|\n)([^\n]*?)\n```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    while ((match = blockRegex.exec("\n" + text)) !== null) {
+      const prevLine = match[1].trim();
+      const lang = (match[2] || "").toLowerCase();
+      let code = match[3].trim();
+      let path = "";
+
+      // Check first line inside code block: // file: ..., <!-- file: ... -->, # file: ...
+      const firstLine = code.split("\n")[0].trim();
+      const inCommentM = firstLine.match(/^(?:\/\/|#|\/\*|<!--)\s*(?:file|path)?\s*:?\s*([a-zA-Z0-9_./-]+\.[a-zA-Z0-9]+)\s*(?:-->|\*\/)?$/i);
+      if (inCommentM) {
+        path = inCommentM[1];
+        code = code.split("\n").slice(1).join("\n").trim();
+      } else {
+        const prevM = prevLine.match(/([a-zA-Z0-9_./-]+\.(?:html|css|js|ts|java|kt|kts|dart|py|xml|json|gradle|ya?ml|spec|md))/i);
+        if (prevM) path = prevM[1];
+      }
+
+      if (!path && (lang === "html" || lang === "css" || lang === "js" || lang === "javascript")) {
+        path = lang === "html" ? "index.html" : lang === "css" ? "styles.css" : "script.js";
+      }
+      if (path) filesMap.set(path.replace(/^\/+/, ""), code);
+    }
+  }
+
+  return Array.from(filesMap.entries()).map(([path, content]) => ({ path, content }));
+}
+
+function parseDataUrlParts(dataUrl = "") {
+  const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!m) return null;
+  return { mimeType: m[1], base64: m[2] };
+}
+
+export async function callStudioAIChat(
+  messages = [],
+  systemPrompt = "You are an expert AI assistant and Full-Stack Mobile/Web App Builder inside Wevlo Studio.",
   overrideCfg = null
 ) {
   const cfg = overrideCfg || getAiConfig();
@@ -524,11 +576,25 @@ export async function callStudioAI(
     throw new Error(`AI API Key সেট করা নেই! Settings → AI Assistant-এ গিয়ে আপনার ${provMeta.name} API Key দিন।`);
   }
 
-  // 1. Google AI Studio (Gemini — uses exact user-selected model!)
+  const cleanMsgs = (messages || []).filter((m) => (m.text && m.text.trim()) || m.imageDataUrl);
+  if (!cleanMsgs.length) throw new Error("Prompt is empty!");
+
+  // 1. Google AI Studio (Gemini Multi-Turn + Vision)
   if (providerId === "gemini") {
     const model = (cfg.model || provMeta.defaultModel).trim();
     const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+
+    const contents = cleanMsgs.map((m) => {
+      const parts = [];
+      if (m.text) parts.push({ text: m.text });
+      if (m.imageDataUrl) {
+        const img = parseDataUrlParts(m.imageDataUrl);
+        if (img) parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
+      }
+      return { role: m.role === "assistant" ? "model" : "user", parts };
+    });
+
     const res = await fetch(url, {
       method: "POST",
       headers: {
@@ -537,7 +603,7 @@ export async function callStudioAI(
       },
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: prompt }] }]
+        contents
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -547,10 +613,26 @@ export async function callStudioAI(
     return text;
   }
 
-  // 2. Anthropic Claude Messages API
+  // 2. Anthropic Claude Multi-Turn + Vision
   if (providerId === "anthropic") {
     const endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
     const model = (cfg.model || provMeta.defaultModel).trim();
+    const anthropicMsgs = cleanMsgs.map((m) => {
+      if (m.imageDataUrl) {
+        const img = parseDataUrlParts(m.imageDataUrl);
+        if (img) {
+          return {
+            role: m.role === "assistant" ? "assistant" : "user",
+            content: [
+              { type: "image", source: { type: "base64", media_type: img.mimeType, data: img.base64 } },
+              { type: "text", text: m.text || "Analyze this image." }
+            ]
+          };
+        }
+      }
+      return { role: m.role === "assistant" ? "assistant" : "user", content: m.text };
+    });
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
@@ -563,7 +645,7 @@ export async function callStudioAI(
         model,
         max_tokens: 4096,
         system: systemPrompt,
-        messages: [{ role: "user", content: prompt }]
+        messages: anthropicMsgs
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -571,7 +653,7 @@ export async function callStudioAI(
     return data.content?.map((c) => c.text).join("\n") || "";
   }
 
-  // 3. OpenRouter / Groq / DeepSeek / OpenAI / HuggingFace / Mistral / Custom OpenAI-Compatible
+  // 3. OpenRouter / Groq / DeepSeek / OpenAI / HuggingFace / Mistral / Custom
   let endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
   if (providerId === "custom" && endpoint && !endpoint.endsWith("/chat/completions")) {
     endpoint = endpoint.replace(/\/+$/, "") + "/chat/completions";
@@ -586,16 +668,30 @@ export async function callStudioAI(
     headers["X-Title"] = "Wevlo Studio";
   }
 
+  const visionCapable = ["openai", "openrouter", "custom", "mistral"].includes(providerId);
+  const apiMsgs = [
+    { role: "system", content: systemPrompt },
+    ...cleanMsgs.map((m) => {
+      if (visionCapable && m.imageDataUrl) {
+        return {
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: [
+            { type: "text", text: m.text || "Analyze this image." },
+            { type: "image_url", image_url: { url: m.imageDataUrl } }
+          ]
+        };
+      }
+      return { role: m.role === "assistant" ? "assistant" : "user", content: m.text || "" };
+    })
+  ];
+
   const res = await fetch(endpoint, {
     method: "POST",
     headers,
     body: JSON.stringify({
       model,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: prompt }
-      ],
-      temperature: 0.25
+      messages: apiMsgs,
+      temperature: 0.3
     })
   });
   const data = await res.json().catch(() => ({}));
@@ -605,8 +701,490 @@ export async function callStudioAI(
   return out;
 }
 
+export async function callStudioAI(
+  prompt,
+  systemPrompt = "You are an expert Android, Flutter, Python, and Web developer inside Wevlo Studio. Explain clearly and provide clean, complete working code inside a markdown code block when fixing or generating code.",
+  overrideCfg = null
+) {
+  return callStudioAIChat([{ role: "user", text: prompt }], systemPrompt, overrideCfg);
+}
+
 export async function testStudioAI(customCfg = null) {
-  const reply = await callStudioAI("Reply with exactly: OK_WEVLO_READY", "Reply concisely.", customCfg);
-  return reply;
+  return callStudioAI("Reply with exactly: OK_WEVLO_READY", "Reply concisely.", customCfg);
 }
 // === END OF FILE: studio-tools.js ===
+// === START: ai-studio.js — PART 1 OF 2 ===
+// Full ChatGPT / Bolt.new Style AI Workspace & Step-by-Step App Builder Agent
+
+import {
+  AI_PROVIDERS,
+  getAiConfig,
+  saveAiConfig,
+  getCachedAiModels,
+  callStudioAIChat,
+  extractMultiFilesFromAi
+} from "./studio-tools.js";
+import {
+  generateWorkflowYaml,
+  detectFramework
+} from "./gradle-analyzer.js";
+
+function toBase64Utf8(str) {
+  let bin = "";
+  new TextEncoder().encode(str || "").forEach((b) => (bin += String.fromCharCode(b)));
+  return btoa(bin);
+}
+
+function fromBase64Utf8(b64) {
+  const clean = (b64 || "").replace(/\s/g, "");
+  if (!clean) return "";
+  const binStr = atob(clean);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+export function escHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function ensureAiChats(state) {
+  if (!state.aiChats) {
+    try {
+      state.aiChats = JSON.parse(localStorage.getItem("wevlo_ai_chats") || "[]");
+    } catch {
+      state.aiChats = [];
+    }
+  }
+  if (!Array.isArray(state.aiChats) || state.aiChats.length === 0) {
+    state.aiChats = [
+      {
+        id: "chat_" + Date.now(),
+        title: "New AI Studio Chat",
+        createdAt: new Date().toLocaleDateString(),
+        messages: []
+      }
+    ];
+  }
+  if (!state.aiActiveChatId || !state.aiChats.some((c) => c.id === state.aiActiveChatId)) {
+    state.aiActiveChatId = state.aiChats[0].id;
+  }
+  if (!state.aiContextMode) state.aiContextMode = "builder";
+}
+
+function saveAiChats(state) {
+  try {
+    // Strip oversized base64 images when saving old messages so localStorage stays fast
+    const trimmed = (state.aiChats || []).slice(0, 15).map((chat) => ({
+      ...chat,
+      messages: (chat.messages || []).slice(-40).map((m, idx, arr) => {
+        if (m.imageDataUrl && idx < arr.length - 3) {
+          return { ...m, imageDataUrl: "" };
+        }
+        return m;
+      })
+    }));
+    localStorage.setItem("wevlo_ai_chats", JSON.stringify(trimmed));
+  } catch {}
+}
+
+function getSystemPromptForMode(mode) {
+  const baseAgentRule = `You are Wevlo AI Studio — a helpful, smart AI assistant and Full-Stack Web & Mobile App Builder inside Wevlo Studio.
+Reply naturally in the same language the user writes in (Bengali, Banglish, or English).
+You can answer general questions, explain code, debug build errors, OR build complete apps step by step.
+
+CRITICAL RULE WHEN CREATING OR EDITING APP FILES:
+Whenever the user asks to create an app, add a screen/feature, or fix code files, output the COMPLETE updated code for EACH file using this exact format so the user can apply/push all files with 1 click:
+
+===FILE: path/to/file.ext===
+<complete file code here without markdown backticks inside>
+===END_FILE===
+
+For Web apps, use paths like:
+- index.html
+- styles.css
+- script.js
+
+For Android Java/Kotlin apps, use paths like:
+- settings.gradle
+- build.gradle
+- gradle.properties
+- app/build.gradle
+- app/src/main/AndroidManifest.xml
+- app/src/main/res/layout/activity_main.xml
+- app/src/main/java/com/wevlo/app/MainActivity.java (or .kt)
+
+For Flutter apps, use paths like pubspec.yaml, lib/main.dart.
+For Python Kivy apps, use main.py, buildozer.spec.
+Briefly explain step by step what each file does.`;
+
+  if (mode === "chat") {
+    return "You are a friendly, expert AI assistant inside Wevlo Studio (like ChatGPT/Gemini). Answer clearly in the user's language (Bengali, Banglish, or English). If they ask for code or app files, you can also provide ===FILE: path=== ... ===END_FILE=== blocks.";
+  }
+  return baseAgentRule;
+}
+
+async function gatherProjectContextText({ state, ghFetch }) {
+  const mode = state.aiContextMode || "builder";
+  if (mode === "web") {
+    const proj = state.projects.find((p) => p.id === state.activeProjectId) || state.projects[0];
+    if (!proj) return "";
+    const files =
+      Array.isArray(proj.files) && proj.files.length
+        ? proj.files
+        : [
+            { name: "index.html", content: proj.html || "" },
+            { name: "styles.css", content: proj.css || "" },
+            { name: "script.js", content: proj.js || "" }
+          ];
+    const parts = [`[ACTIVE LOCAL WEB PROJECT: "${proj.name}"]`];
+    for (const f of files.slice(0, 8)) {
+      parts.push(`===FILE: ${f.name}===\n${(f.content || "").slice(0, 4500)}\n===END_FILE===`);
+    }
+    return parts.join("\n\n");
+  }
+
+  if (mode === "github" && state.githubToken && state.selectedGhRepo) {
+    const repo = state.selectedGhRepo;
+    const branch = state.ghBranch || "main";
+    let tree = state.ghTreeFiles || [];
+    if (!tree.length) {
+      try {
+        const tRes = await ghFetch(`/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+        tree = (tRes.tree || []).filter((t) => t.type === "blob").slice(0, 200);
+        state.ghTreeFiles = tree;
+      } catch {}
+    }
+
+    const parts = [`[ACTIVE GITHUB REPO: ${repo} (branch: ${branch})]`];
+    if (tree.length) {
+      parts.push("Repo files:\n" + tree.slice(0, 60).map((f) => "- " + f.path).join("\n"));
+    }
+
+    const priorityPaths = [
+      state.ghIdeActivePath,
+      "app/build.gradle",
+      "app/build.gradle.kts",
+      "app/src/main/AndroidManifest.xml",
+      "pubspec.yaml",
+      "lib/main.dart",
+      "www/index.html",
+      "main.py",
+      "buildozer.spec"
+    ].filter(Boolean);
+
+    const uniquePaths = Array.from(new Set(priorityPaths)).filter((p) => tree.some((t) => t.path === p)).slice(0, 5);
+    for (const p of uniquePaths) {
+      try {
+        const res = await ghFetch(`/repos/${repo}/contents/${p}?ref=${encodeURIComponent(branch)}`);
+        const txt = fromBase64Utf8(res.content || "");
+        parts.push(`===FILE: ${p}===\n${txt.slice(0, 3500)}\n===END_FILE===`);
+      } catch {}
+    }
+
+    if (state.activeBuild?.repoFull === repo && state.activeBuild?.status === "failed") {
+      parts.push(`[LAST GITHUB BUILD ERROR]\nSummary: ${state.activeBuild.errorSummary || ""}\n${(state.activeBuild.rawLogText || "").slice(-2500)}`);
+    }
+    return parts.join("\n\n");
+  }
+
+  return "";
+}
+
+export function bindAiStudioHandlers(ctx) {
+  const { state, saveProjects, ghFetch, showToast, render, navigate, loadGithubRepos } = ctx;
+  ensureAiChats(state);
+
+  const getActiveChat = () => state.aiChats.find((c) => c.id === state.aiActiveChatId) || state.aiChats[0];
+
+  window.aiNewChat = () => {
+    const c = {
+      id: "chat_" + Date.now(),
+      title: "New Chat",
+      createdAt: new Date().toLocaleDateString(),
+      messages: []
+    };
+    state.aiChats.unshift(c);
+    state.aiActiveChatId = c.id;
+    state.aiPendingImage = "";
+    saveAiChats(state);
+    render();
+  };
+
+  window.aiSelectChat = (id) => {
+    state.aiActiveChatId = id;
+    state.aiHistoryDrawerOpen = false;
+    render();
+  };
+
+  window.aiDeleteChat = (id) => {
+    state.aiChats = state.aiChats.filter((c) => c.id !== id);
+    ensureAiChats(state);
+    saveAiChats(state);
+    render();
+  };
+
+  window.aiPickImage = (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 4 * 1024 * 1024) return showToast("Image must be under 4MB!", "error");
+    const r = new FileReader();
+    r.onload = () => {
+      state.aiPendingImage = r.result;
+      render();
+    };
+    r.readAsDataURL(f);
+  };
+
+  window.aiSendPrompt = async (forcedText = null) => {
+    if (state.aiBusy) return;
+    const inp = document.getElementById("aiStudioInput");
+    const text = (forcedText !== null ? forcedText : inp?.value || "").trim();
+    const imgUrl = state.aiPendingImage || "";
+    if (!text && !imgUrl) return;
+
+    const chat = getActiveChat();
+    if (inp && forcedText === null) inp.value = "";
+    state.aiPendingImage = "";
+
+    const userMsg = {
+      role: "user",
+      text: text || "Analyze this image.",
+      imageDataUrl: imgUrl,
+      time: new Date().toLocaleTimeString()
+    };
+    chat.messages.push(userMsg);
+    if (chat.messages.length === 1 && text) {
+      chat.title = text.slice(0, 34) + (text.length > 34 ? "..." : "");
+    }
+    state.aiBusy = true;
+    saveAiChats(state);
+    render();
+
+    // Scroll to bottom
+    requestAnimationFrame(() => {
+      const box = document.getElementById("aiChatMessagesBox");
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+
+    try {
+      const sysPrompt = getSystemPromptForMode(state.aiContextMode);
+      const contextSnippet = await gatherProjectContextText({ state, ghFetch });
+
+      // Build conversation payload (include project context cleanly on the latest user turn)
+      const recentMsgs = chat.messages.slice(-14).map((m, i, arr) => {
+        if (i === arr.length - 1 && m.role === "user" && contextSnippet) {
+          return {
+            ...m,
+            text: `${m.text}\n\n---\nCURRENT WORKSPACE CONTEXT:\n${contextSnippet}`
+          };
+        }
+        return m;
+      });
+
+      const reply = await callStudioAIChat(recentMsgs, sysPrompt);
+      const parsedFiles = extractMultiFilesFromAi(reply);
+
+      chat.messages.push({
+        role: "assistant",
+        text: reply,
+        files: parsedFiles,
+        time: new Date().toLocaleTimeString()
+      });
+    } catch (err) {
+      chat.messages.push({
+        role: "assistant",
+        text: `❌ Error: ${err.message}`,
+        isError: true,
+        files: [],
+        time: new Date().toLocaleTimeString()
+      });
+    }
+
+    state.aiBusy = false;
+    saveAiChats(state);
+    render();
+    requestAnimationFrame(() => {
+      const box = document.getElementById("aiChatMessagesBox");
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+  };
+
+  window.aiSwitchModelQuick = (modelId) => {
+    const cur = getAiConfig();
+    saveAiConfig({ ...cur, model: modelId });
+    showToast(`Model: ${modelId}`, "success");
+    render();
+  };
+
+  window.aiCopyMsg = async (msgIdx) => {
+    const chat = getActiveChat();
+    const msg = chat.messages[msgIdx];
+    if (!msg) return;
+    try {
+      await navigator.clipboard.writeText(msg.text || "");
+      showToast("Message copied!", "success");
+    } catch {}
+  };
+
+  // Apply ALL generated files to a Local Web Project & Run Preview
+  window.aiApplyToWebProject = (msgIdx, openPreview = true) => {
+    const chat = getActiveChat();
+    const files = chat.messages[msgIdx]?.files || [];
+    if (!files.length) return showToast("No files found in this message!", "error");
+
+    const curProj = state.projects.find((p) => p.id === state.activeProjectId);
+    const updateExisting = curProj && state.aiContextMode === "web" && confirm(`Update active project "${curProj.name}"? (Cancel = Create New Project)`);
+
+    let targetProj = updateExisting ? curProj : null;
+    if (!targetProj) {
+      const name = prompt("New Web Project Name:", "AI App " + (state.projects.length + 1)) || `AI App ${state.projects.length + 1}`;
+      const slug = name.toLowerCase().replace(/[^a-z0-9]/g, "") || "aiapp";
+      const prefix = (state.profile?.pkgPrefix || "com.wevlo").toLowerCase();
+      targetProj = {
+        id: "proj_" + Date.now(),
+        name,
+        type: "multifile",
+        pkgName: `${prefix}.${slug}`,
+        versionName: "1.0.0",
+        versionCode: 1,
+        html: "",
+        css: "",
+        js: "",
+        files: [],
+        updatedAt: new Date().toLocaleDateString()
+      };
+      state.projects.unshift(targetProj);
+      state.activeProjectId = targetProj.id;
+    }
+
+    if (!Array.isArray(targetProj.files)) targetProj.files = [];
+    for (const f of files) {
+      const cleanName = f.path.replace(/^www\//, "");
+      const existing = targetProj.files.find((x) => x.name === cleanName);
+      if (existing) existing.content = f.content;
+      else targetProj.files.push({ name: cleanName, lang: cleanName.split(".").pop().toUpperCase(), content: f.content });
+    }
+    const hF = targetProj.files.find((f) => f.name.endsWith(".html"));
+    const cF = targetProj.files.find((f) => f.name.endsWith(".css"));
+    const jF = targetProj.files.find((f) => f.name.endsWith(".js"));
+    if (hF) targetProj.html = hF.content;
+    if (cF) targetProj.css = cF.content;
+    if (jF) targetProj.js = jF.content;
+
+    saveProjects();
+    showToast(`✓ Applied ${files.length} file(s) to "${targetProj.name}"!`, "success");
+    navigate(openPreview ? "#/preview" : "#/editor");
+  };
+
+  // Push ALL generated files step-by-step directly to GitHub Repo!
+  window.aiPushFilesToGithub = async (msgIdx) => {
+    if (!state.githubToken) {
+      showToast("Connect GitHub first!", "error");
+      return navigate("#/github-build");
+    }
+    const chat = getActiveChat();
+    const files = chat.messages[msgIdx]?.files || [];
+    if (!files.length) return showToast("No files found!", "error");
+
+    let repoFull = state.selectedGhRepo;
+    let branch = state.ghBranch || "main";
+
+    if (!repoFull || !confirm(`Push ${files.length} file(s) to "${repoFull}"? (Cancel = Create a New Repo)`)) {
+      const rawName = prompt("Enter New GitHub Repository Name:", "wevlo-ai-app");
+      if (!rawName || !rawName.trim()) return;
+      const safeName = rawName.trim().replace(/\s+/g, "-").replace(/[^a-zA-Z0-9._-]/g, "-");
+      try {
+        showToast(`Creating GitHub repo "${safeName}"...`, "info");
+        const r = await ghFetch("/user/repos", { method: "POST", body: JSON.stringify({ name: safeName, private: true, auto_init: true }) });
+        repoFull = r.full_name;
+        branch = r.default_branch || "main";
+        state.selectedGhRepo = repoFull;
+        state.ghBranch = branch;
+        state._loadedIdeRepo = repoFull;
+        await new Promise((res) => setTimeout(res, 800));
+        await loadGithubRepos?.();
+      } catch (e) {
+        return showToast("Repo creation failed: " + e.message, "error");
+      }
+    }
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        showToast(`Pushing to GitHub (${i + 1}/${files.length}): ${f.path}`, "info");
+        let sha;
+        try {
+          sha = (await ghFetch(`/repos/${repoFull}/contents/${f.path}?ref=${encodeURIComponent(branch)}`)).sha;
+        } catch {}
+        await ghFetch(`/repos/${repoFull}/contents/${f.path}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            message: `AI Studio: Add/Update ${f.path}`,
+            content: toBase64Utf8(f.content),
+            branch,
+            ...(sha ? { sha } : {})
+          })
+        });
+      }
+
+      // Auto-add workflow YAML if it looks like an app repo and doesn't already have a workflow
+      const hasWf = files.some((f) => f.path.includes(".github/workflows/"));
+      const fw = detectFramework(files.map((f) => ({ path: f.path })));
+      if (!hasWf && (files.some((f) => f.path.includes("build.gradle") || f.path === "pubspec.yaml" || f.path === "main.py" || f.path === "capacitor.config.json"))) {
+        const wfPath = ".github/workflows/wevlo-build.yml";
+        let wfSha;
+        try { wfSha = (await ghFetch(`/repos/${repoFull}/contents/${wfPath}?ref=${encodeURIComponent(branch)}`)).sha; } catch {}
+        if (!wfSha) {
+          await ghFetch(`/repos/${repoFull}/contents/${wfPath}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              message: "AI Studio: Add Wevlo build workflow",
+              content: toBase64Utf8(generateWorkflowYaml(branch, "assembleDebug", "1.0.0", false, fw, "com.wevlo.app")),
+              branch
+            })
+          });
+        }
+      }
+
+      showToast(`✓ Pushed ${files.length} file(s) to ${repoFull}!`, "success");
+      state.ghIdeOpen = true;
+      state.ghMobileTab = "files";
+      navigate("#/github-build");
+      window.refreshGhTree?.();
+    } catch (e) {
+      showToast("GitHub push error: " + e.message, "error");
+    }
+  };
+
+  // Download ALL AI-generated files as a .ZIP
+  window.aiDownloadFilesZip = async (msgIdx) => {
+    const chat = getActiveChat();
+    const files = chat.messages[msgIdx]?.files || [];
+    if (!files.length) return showToast("No files to zip!", "error");
+    if (!window.JSZip) {
+      await new Promise((res, rej) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+        s.onload = res;
+        s.onerror = rej;
+        document.head.appendChild(s);
+      });
+    }
+    const zip = new window.JSZip();
+    files.forEach((f) => zip.file(f.path, f.content || ""));
+    const blob = await zip.generateAsync({ type: "blob" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `wevlo-ai-app-${Date.now()}.zip`;
+    a.click();
+    showToast(`✓ Downloaded ${files.length} files as .ZIP!`, "success");
+  };
+}
+// === END: ai-studio.js — PART 1 OF 2 ===
