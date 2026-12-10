@@ -1,5 +1,5 @@
 // === START OF FILE: studio-tools.js ===
-// QR Share, Canvas Android Icon/Splash Pack, Code Formatter, Privacy Gen & AI Engine
+// Multi-Provider AI (Google AI Studio + Free/Paid/Custom APIs), QR Share, Canvas Icon/Splash, Formatter, Privacy & GitHub Log Parser
 
 // ======================================================
 // 1. QR Code Share Modal Helpers
@@ -99,7 +99,6 @@ function renderCanvasPngBase64(img, size, { round = false, bgColor = "#ffffff", 
   const pad = Math.round((size * paddingPct) / 100);
   const drawSize = Math.max(1, size - pad * 2);
 
-  // Center-crop square cover
   const minDim = Math.min(img.width, img.height);
   const sx = (img.width - minDim) / 2;
   const sy = (img.height - minDim) / 2;
@@ -186,7 +185,6 @@ function formatBraceLanguage(code) {
     if (startsClose) indent = Math.max(0, indent - 1);
     out.push("  ".repeat(indent) + line);
 
-    // Count braces ignoring quoted strings roughly
     const stripped = line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "");
     const openCount = (stripped.match(/[{[(]/g) || []).length;
     const closeCount = (stripped.match(/[}\])]/g) || []).length;
@@ -264,18 +262,132 @@ export function generatePrivacyPolicyHtml(cfg = {}) {
 }
 
 // ======================================================
-// 5. Client-Side AI Assistant (Gemini / OpenAI / Groq)
+// 5. GitHub Log Cleaner & Error Highlighting Helper
 // ======================================================
+export function stripAnsiCodes(str = "") {
+  return String(str || "")
+    .replace(/\x1B\[[0-9;]*[a-zA-Z]/g, "")
+    .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s?/gm, "");
+}
+
+export function extractImportantErrorLines(rawLog = "") {
+  const clean = stripAnsiCodes(rawLog);
+  const lines = clean.split("\n");
+  const hits = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (/(^|\s)(error:|e:|failure:|fatal|exception|execution failed|syntaxerror|could not find|unable to|missing|failed with exit code|##\[error\])/i.test(ln)) {
+      hits.push(ln.trim());
+    }
+  }
+  return Array.from(new Set(hits)).slice(0, 40);
+}
+
+// ======================================================
+// 6. Universal AI Engine (Google AI Studio + ALL Free & Paid APIs)
+// ======================================================
+export const AI_PROVIDERS = [
+  {
+    id: "gemini",
+    name: "Google AI Studio (Gemini) — Free & Paid",
+    defaultModel: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash"],
+    keyHint: "AIzaSy...",
+    keyUrl: "https://aistudio.google.com/apikey",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta"
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter (Free & Paid Models)",
+    defaultModel: "deepseek/deepseek-chat-v3-0324:free",
+    models: [
+      "deepseek/deepseek-chat-v3-0324:free",
+      "qwen/qwen-2.5-coder-32b-instruct:free",
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "google/gemini-2.0-flash-exp:free",
+      "anthropic/claude-3.5-sonnet",
+      "openai/gpt-4o"
+    ],
+    keyHint: "sk-or-v1-...",
+    keyUrl: "https://openrouter.ai/keys",
+    baseUrl: "https://openrouter.ai/api/v1/chat/completions"
+  },
+  {
+    id: "groq",
+    name: "Groq (Ultra-Fast Free & Paid)",
+    defaultModel: "llama-3.3-70b-versatile",
+    models: ["llama-3.3-70b-versatile", "qwen-qwq-32b", "deepseek-r1-distill-llama-70b", "mixtral-8x7b-32768"],
+    keyHint: "gsk_...",
+    keyUrl: "https://console.groq.com/keys",
+    baseUrl: "https://api.groq.com/openai/v1/chat/completions"
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek API (Paid / Low-Cost)",
+    defaultModel: "deepseek-chat",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    keyHint: "sk-...",
+    keyUrl: "https://platform.deepseek.com/api_keys",
+    baseUrl: "https://api.deepseek.com/v1/chat/completions"
+  },
+  {
+    id: "openai",
+    name: "OpenAI (GPT-4o / o3-mini)",
+    defaultModel: "gpt-4o-mini",
+    models: ["gpt-4o-mini", "gpt-4o", "o3-mini", "gpt-4.1-mini"],
+    keyHint: "sk-proj-...",
+    keyUrl: "https://platform.openai.com/api-keys",
+    baseUrl: "https://api.openai.com/v1/chat/completions"
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    defaultModel: "claude-3-5-sonnet-latest",
+    models: ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"],
+    keyHint: "sk-ant-...",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    baseUrl: "https://api.anthropic.com/v1/messages"
+  },
+  {
+    id: "huggingface",
+    name: "HuggingFace Inference (Free & Paid)",
+    defaultModel: "Qwen/Qwen2.5-Coder-32B-Instruct",
+    models: ["Qwen/Qwen2.5-Coder-32B-Instruct", "meta-llama/Llama-3.3-70B-Instruct", "deepseek-ai/DeepSeek-V3"],
+    keyHint: "hf_...",
+    keyUrl: "https://huggingface.co/settings/tokens",
+    baseUrl: "https://router.huggingface.co/v1/chat/completions"
+  },
+  {
+    id: "mistral",
+    name: "Mistral / Codestral",
+    defaultModel: "codestral-latest",
+    models: ["codestral-latest", "mistral-small-latest", "mistral-large-latest"],
+    keyHint: "Mistral API key...",
+    keyUrl: "https://console.mistral.ai/api-keys/",
+    baseUrl: "https://api.mistral.ai/v1/chat/completions"
+  },
+  {
+    id: "custom",
+    name: "Custom OpenAI-Compatible API (Any AI)",
+    defaultModel: "gpt-4o-mini",
+    models: [],
+    keyHint: "Any Bearer API key...",
+    keyUrl: "",
+    baseUrl: "https://api.together.xyz/v1/chat/completions"
+  }
+];
+
 export function getAiConfig() {
   try {
-    return JSON.parse(localStorage.getItem("wevlo_ai_config") || "null") || {
-      provider: "gemini",
-      apiKey: "",
-      model: "gemini-2.5-flash"
-    };
-  } catch {
-    return { provider: "gemini", apiKey: "", model: "gemini-2.5-flash" };
-  }
+    const raw = JSON.parse(localStorage.getItem("wevlo_ai_config") || "null");
+    if (raw && raw.provider) return raw;
+  } catch {}
+  return {
+    provider: "gemini",
+    apiKey: "",
+    model: "gemini-2.5-flash",
+    baseUrl: ""
+  };
 }
 
 export function saveAiConfig(cfg) {
@@ -287,16 +399,25 @@ export function extractCodeBlockFromAi(text = "") {
   return m ? m[1].trim() : "";
 }
 
-export async function callStudioAI(prompt, systemPrompt = "You are an expert Android, Flutter, Python, and Web developer inside Wevlo Studio. Keep explanations concise and provide clean working code inside a markdown code block when fixing or generating code.") {
-  const cfg = getAiConfig();
+export async function callStudioAI(
+  prompt,
+  systemPrompt = "You are an expert Android, Flutter, Python, and Web developer inside Wevlo Studio. Explain clearly and provide clean, complete working code inside a markdown code block when fixing or generating code.",
+  overrideCfg = null
+) {
+  const cfg = overrideCfg || getAiConfig();
+  const providerId = cfg.provider || "gemini";
+  const provMeta = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
   const apiKey = (cfg.apiKey || "").trim();
-  if (!apiKey) {
-    throw new Error("AI API Key সেট করা নেই! Settings → AI Assistant-এ গিয়ে আপনার Gemini/OpenAI/Groq API Key দিন।");
+
+  if (!apiKey && providerId !== "custom") {
+    throw new Error(`AI API Key সেট করা নেই! Settings → AI Assistant-এ গিয়ে আপনার ${provMeta.name} API Key দিন।`);
   }
 
-  if (cfg.provider === "gemini") {
-    const model = cfg.model || "gemini-2.5-flash";
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  // 1. Google AI Studio (Gemini)
+  if (providerId === "gemini") {
+    const model = (cfg.model || provMeta.defaultModel).trim();
+    const base = (cfg.baseUrl || provMeta.baseUrl).replace(/\/+$/, "");
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -306,25 +427,56 @@ export async function callStudioAI(prompt, systemPrompt = "You are an expert And
       })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error?.message || `Gemini API Error (${res.status})`);
+    if (!res.ok) throw new Error(data.error?.message || `Google AI Studio Error (${res.status})`);
     const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text).join("\n") || "";
-    if (!text) throw new Error("Empty response from Gemini");
+    if (!text) throw new Error("Empty response from Google AI Studio");
     return text;
   }
 
-  const endpoint =
-    cfg.provider === "groq"
-      ? "https://api.groq.com/openai/v1/chat/completions"
-      : "https://api.openai.com/v1/chat/completions";
-  const defaultModel = cfg.provider === "groq" ? "llama-3.3-70b-versatile" : "gpt-4o-mini";
+  // 2. Anthropic Claude Messages API
+  if (providerId === "anthropic") {
+    const endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
+    const model = (cfg.model || provMeta.defaultModel).trim();
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        system: systemPrompt,
+        messages: [{ role: "user", content: prompt }]
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || `Anthropic API Error (${res.status})`);
+    return data.content?.map((c) => c.text).join("\n") || "";
+  }
+
+  // 3. OpenRouter / Groq / DeepSeek / OpenAI / HuggingFace / Mistral / Custom OpenAI-Compatible
+  let endpoint = (cfg.baseUrl || provMeta.baseUrl).trim();
+  if (providerId === "custom" && endpoint && !endpoint.endsWith("/chat/completions")) {
+    endpoint = endpoint.replace(/\/+$/, "") + "/chat/completions";
+  }
+  const model = (cfg.model || provMeta.defaultModel).trim();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
+  };
+  if (providerId === "openrouter") {
+    headers["HTTP-Referer"] = location.origin || "https://wevlo.studio";
+    headers["X-Title"] = "Wevlo Studio";
+  }
+
   const res = await fetch(endpoint, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`
-    },
+    headers,
     body: JSON.stringify({
-      model: cfg.model || defaultModel,
+      model,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: prompt }
@@ -333,7 +485,14 @@ export async function callStudioAI(prompt, systemPrompt = "You are an expert And
     })
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error?.message || `AI API Error (${res.status})`);
-  return data.choices?.[0]?.message?.content || "";
+  if (!res.ok) throw new Error(data.error?.message || data.message || `AI API Error (${res.status})`);
+  const out = data.choices?.[0]?.message?.content;
+  if (!out) throw new Error("Empty response from AI provider");
+  return out;
 }
-// === END OF FILE: studio-tools.js ===// Created with Wevlo Studio
+
+export async function testStudioAI(customCfg = null) {
+  const reply = await callStudioAI("Reply with exactly: OK_WEVLO_READY", "Reply concisely.", customCfg);
+  return reply;
+}
+// === END OF FILE: studio-tools.js ===
