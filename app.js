@@ -1,4 +1,4 @@
-// === START: app.js — PART 1 OF 2 ===
+// === START: app.js — PART 1 OF 3 ===
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
@@ -29,6 +29,10 @@ import {
   fetchAvailableAiModels,
   testStudioAI,
   callStudioAI,
+  streamStudioAIChat,
+  parseAiAgentResponse,
+  formatAiMarkdownSafe,
+  getCursorSystemPrompt,
   generatePrivacyPolicyText
 } from "./studio-tools.js";
 import { syncWorkspaceToCloud, pullWorkspaceFromCloud, generateProWebViewJavaSource } from "./firebase-sync.js";
@@ -487,7 +491,7 @@ window.confirmLogout = () =>
 // ======================================================
 const sidebarMenu = [
   { route: "#/", label: "Dashboard", icon: "home" },
-  { route: "#/ai", label: "✨ AI Studio", icon: "sparkles" },
+  { route: "#/ai", label: "⚡ Cursor AI Studio", icon: "sparkles" },
   { route: "#/github-build", label: "GitHub IDE", icon: "github" },
   { route: "#/projects", label: "My Projects", icon: "folder" },
   { route: "#/editor", label: "Web Editor", icon: "code-2" },
@@ -595,8 +599,8 @@ window.confirmCreateProject = () => {
   window.closeNewProjectModal();
   window.navigate(state.modalType === "webview" ? "#/web2app" : "#/editor");
 };
-// === END: app.js — PART 1 OF 2 ===
-// === START: app.js — PART 2 OF 2 ===
+// === END: app.js — PART 1 OF 3 ===
+// === START: app.js — PART 2 OF 3 ===
 
 // ======================================================
 // 6. GitHub REST API & Pro Web2App / HTML APK Pipeline
@@ -713,10 +717,10 @@ window.explainPipelineErrorWithAi = async (logElId) => {
   const box = document.getElementById(`${logElId}_ai`);
   if (!box) return;
   box.classList.remove("hidden");
-  box.innerHTML = `<span class="spinner"></span> Analyzing GitHub error with AI...`;
+  box.innerHTML = `<span class="spinner"></span> Cursor AI analyzing GitHub error...`;
   try {
-    const reply = await callStudioAI(`Explain why this Android GitHub Actions build failed and how to fix it:\n\n${errText.slice(-3500)}`);
-    box.innerHTML = `<div class="font-bold text-violet-700 mb-1">✨ AI Diagnosis:</div><pre class="whitespace-pre-wrap font-mono text-[11px] leading-relaxed">${escapeXml(reply)}</pre>`;
+    const reply = await callStudioAI(`Explain clearly why this Android GitHub Actions build failed and give exact fix steps:\n\n${errText.slice(-3500)}`);
+    box.innerHTML = `<div class="font-bold text-violet-700 mb-1">✨ Cursor AI Diagnosis:</div><div class="text-[11px] leading-relaxed">${formatAiMarkdownSafe(reply)}</div>`;
   } catch (e) {
     box.innerHTML = `<span class="text-rose-600 font-bold">${escapeXml(e.message)}</span>`;
   }
@@ -917,8 +921,20 @@ async function runGithubApkPipeline({ repoName, appName, pkgName, versionName = 
 }
 
 // ======================================================
-// 7. Mobile-First Studio Pages
+// 7. Mobile-First Studio Pages (With Cursor AI Command Bar)
 // ======================================================
+window.launchDashboardCursorPrompt = (preset = null) => {
+  const inp = document.getElementById("dashCursorInp");
+  const text = (preset !== null ? preset : inp?.value || "").trim();
+  if (!text) return window.navigate("#/ai");
+  state.aiAutopilot = true;
+  state.aiContextMode = "builder";
+  window.navigate("#/ai");
+  setTimeout(() => {
+    window.aiSendPrompt?.(text);
+  }, 150);
+};
+
 function renderDashboard() {
   const c = state.projects.length;
   const repoCount = (state.githubRepos || []).length;
@@ -944,46 +960,53 @@ function renderDashboard() {
       <span class="btn-purple px-3.5 py-2 rounded-xl text-xs font-bold shrink-0">Open IDE →</span>
     </div>` : ""}
 
-    <div class="hero-lavender rounded-[28px] p-5 sm:p-7 relative overflow-hidden">
+    <div class="hero-lavender rounded-[28px] p-5 sm:p-7 relative overflow-hidden space-y-4">
       <div class="flex items-start justify-between gap-3">
         <div class="space-y-2 max-w-xl">
           <span class="inline-flex items-center gap-1.5 bg-white/85 text-violet-700 text-[10px] font-extrabold px-3 py-1 rounded-full shadow-sm">
-            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Wevlo Pro Studio
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Cursor AI Powered Studio
           </span>
           <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight">
-            Build &amp; Update Apps <span class="text-violet-700">From Mobile</span>
+            Describe Any App. <span class="text-violet-700">AI Builds It All.</span>
           </h1>
           <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Java, Kotlin, Flutter, Capacitor &amp; Python — AI Studio Agent, Live GitHub Error Console, Fixed Keystore ও ZIP Export!
+            আপনার কিছু লিখতে হবে না — শুধু বলুন কী অ্যাপ চান! Cursor AI নিজেই কোড লিখবে, প্রিভিউ চালাবে, এরর ফিক্স করবে ও APK তৈরি করবে।
           </p>
         </div>
         <div class="icon-box-purple w-12 h-12 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center shrink-0">
-          <i data-lucide="rocket" class="w-6 h-6 sm:w-7 sm:h-7"></i>
+          <i data-lucide="sparkles" class="w-6 h-6 sm:w-7 sm:h-7"></i>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-5">
-        <button onclick="navigate('#/ai')" class="ai-pill py-3.5 px-5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2">
-          <i data-lucide="sparkles" class="w-4 h-4"></i> ✨ AI App Builder
+      <!-- Cursor AI Quick Command Bar right on Home -->
+      <div class="surface-card p-2 rounded-2xl border border-violet-500/25 flex items-center gap-2 shadow-lg">
+        <input id="dashCursorInp" onkeydown="if(event.key==='Enter') launchDashboardCursorPrompt()" placeholder="e.g. একটি Modern Expense Tracker বা Calculator অ্যাপ বানাও..." class="flex-1 bg-transparent px-3 py-2.5 text-xs sm:text-sm font-medium focus:outline-none min-w-0" />
+        <button onclick="launchDashboardCursorPrompt()" class="ai-pill px-4 py-2.5 rounded-xl text-xs font-extrabold shrink-0 flex items-center gap-1.5">
+          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> <span>Build</span>
         </button>
-        <button onclick="openNewProjectModal()" class="btn-purple py-3.5 px-5 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2">
-          <i data-lucide="plus-circle" class="w-4 h-4"></i> Create New App
-        </button>
+      </div>
+
+      <div class="flex flex-wrap gap-1.5 text-[11px] font-bold">
+        ${[
+          ["💸 Expense Tracker", "একটি আধুনিক Expense Tracker ও Budget Web App বানাও (চার্ট ও সেভ অপশন সহ)।"],
+          ["📝 Smart Notes", "একটি সুন্দর Dark Mode Notes ও Checklist Web App বানাও।"],
+          ["☕ Android App", "একটি সম্পূর্ণ Android Java Habit Tracker App বানাও (XML ও Gradle সহ)।"]
+        ].map(([lbl, p]) => `<button data-p="${escapeHtmlAttr(p)}" onclick="launchDashboardCursorPrompt(this.dataset.p)" class="px-3 py-1.5 rounded-full bg-white/85 text-violet-700 hover:bg-white shadow-xs transition">${lbl}</button>`).join("")}
       </div>
     </div>
 
     <div class="flex md:hidden items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
       <button onclick="navigate('#/ai')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
-        <i data-lucide="sparkles" class="w-4 h-4 text-violet-600"></i> AI Studio
+        <i data-lucide="sparkles" class="w-4 h-4 text-violet-600"></i> Cursor AI
+      </button>
+      <button onclick="openNewProjectModal()" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
+        <i data-lucide="plus-circle" class="w-4 h-4 text-violet-600"></i> New App
       </button>
       <button onclick="navigate('#/github-build')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
         <i data-lucide="upload-cloud" class="w-4 h-4 text-violet-600"></i> Import ZIP
       </button>
       <button onclick="navigate('#/builds')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
         <i data-lucide="history" class="w-4 h-4 text-sky-500"></i> Builds (${buildCount})
-      </button>
-      <button onclick="exportAllProjectsZip()" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
-        <i data-lucide="archive" class="w-4 h-4 text-emerald-500"></i> All ZIP
       </button>
     </div>
 
@@ -1002,7 +1025,7 @@ function renderDashboard() {
       </div>
       <div onclick="navigate('#/ai')" class="wevlo-card wevlo-card-hover p-4 flex items-center gap-3 cursor-pointer">
         <span class="w-11 h-11 rounded-2xl ai-pill flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
-        <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">AI Studio</p><p class="text-sm font-extrabold truncate">${getAiConfig().apiKey ? "Chat & Build" : "Setup Key"}</p></div>
+        <div class="min-w-0"><p class="text-[11px] font-semibold text-muted">Cursor AI</p><p class="text-sm font-extrabold truncate">${getAiConfig().apiKey ? "Autopilot Ready" : "Setup Key"}</p></div>
       </div>
     </div>
 
@@ -1027,9 +1050,9 @@ function renderDashboard() {
       <h2 class="font-extrabold text-sm sm:text-base flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-600"></i> Quick Tools</h2>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         ${[
-          ["AI Studio", "Chat & Build Apps", "sparkles", "ai-pill", "navigate('#/ai')"],
+          ["Cursor AI", "Autopilot Builder", "sparkles", "ai-pill", "navigate('#/ai')"],
           ["New Project", "Create Web App", "rocket", "bg-violet-500/12 text-violet-600", "openNewProjectModal()"],
-          ["Web Editor", "AI + JS Console", "code-2", "bg-sky-500/12 text-sky-600", "navigate('#/editor')"],
+          ["Web Editor", "⌘K + Agent + Fix", "code-2", "bg-sky-500/12 text-sky-600", "navigate('#/editor')"],
           ["GitHub IDE", "Logs & Icon Studio", "github", "bg-slate-500/12 text-main", "navigate('#/github-build')"],
           ["Website to App", "Web2App Pro", "globe", "bg-emerald-500/12 text-emerald-600", "navigate('#/web2app')"],
           ["Build APK", "Permissions + APK", "smartphone", "bg-rose-500/12 text-rose-500", "navigate('#/build')"],
@@ -1055,11 +1078,11 @@ function renderProjects() {
         <span class="w-14 h-14 rounded-2xl icon-box-purple mx-auto flex items-center justify-center"><i data-lucide="folder-plus" class="w-7 h-7"></i></span>
         <div class="space-y-1">
           <h2 class="text-lg font-extrabold">No web projects yet</h2>
-          <p class="text-xs text-muted">Create an HTML, Multi-File, or WebView app to get started.</p>
+          <p class="text-xs text-muted">Create an HTML, Multi-File, or WebView app — or ask Cursor AI to build one for you!</p>
         </div>
         <div class="flex justify-center gap-2">
           <button onclick="openNewProjectModal()" class="btn-purple px-5 py-3 rounded-2xl text-xs font-bold">+ Create Project</button>
-          <button onclick="navigate('#/ai')" class="ai-pill px-5 py-3 rounded-2xl text-xs font-bold">✨ Build with AI</button>
+          <button onclick="navigate('#/ai')" class="ai-pill px-5 py-3 rounded-2xl text-xs font-bold">✨ Build with Cursor AI</button>
         </div>
       </div>`;
   }
@@ -1162,6 +1185,8 @@ function renderBuildApk() {
       <div id="buildProjLog" class="hidden border border-soft rounded-2xl p-4"></div>
     </div>`;
 }
+// === END: app.js — PART 2 OF 3 ==
+// === START: app.js — PART 3 OF 3 ===
 
 function renderWeb2App() {
   const w = state.web2app;
@@ -1255,6 +1280,53 @@ function renderTemplates() {
     </div>`;
 }
 
+window.autoFixPreviewConsoleErrors = async () => {
+  const proj = getActiveProject();
+  const errs = (state.previewConsoleLogs || []).filter((l) => l.level === "error");
+  if (!proj || !errs.length) return window.showToast("No JS errors found!", "info");
+  state.previewFixing = true;
+  window.render();
+  try {
+    const filesList =
+      Array.isArray(proj.files) && proj.files.length
+        ? proj.files
+        : [
+            { name: "index.html", content: proj.html || "" },
+            { name: "styles.css", content: proj.css || "" },
+            { name: "script.js", content: proj.js || "" }
+          ];
+    const ctxText = filesList.map((f) => `===FILE: ${f.name}===\n${(f.content || "").slice(0, 4500)}\n===END_FILE===`).join("\n\n");
+    const sysPrompt = getCursorSystemPrompt({ mode: "builder", fileContext: `WEB PROJECT: ${proj.name}\n\n${ctxText}` });
+    const reply = await streamStudioAIChat(
+      [{ role: "user", text: `Fix these JS Console errors automatically:\n${errs.map((e) => "- " + e.text).join("\n")}` }],
+      sysPrompt
+    );
+    const parsed = parseAiAgentResponse(reply);
+    if (!parsed.files.length) throw new Error("AI could not generate fixed files.");
+
+    if (!Array.isArray(proj.files)) proj.files = filesList.map((x) => ({ ...x, lang: x.name.split(".").pop().toUpperCase() }));
+    for (const af of parsed.files) {
+      const cleanName = af.path.replace(/^www\//, "");
+      const ex = proj.files.find((x) => x.name === cleanName);
+      if (ex) ex.content = af.content;
+      else proj.files.push({ name: cleanName, lang: cleanName.split(".").pop().toUpperCase(), content: af.content });
+    }
+    const hF = proj.files.find((f) => f.name === "index.html") || proj.files.find((f) => f.name.endsWith(".html"));
+    const cF = proj.files.find((f) => f.name.endsWith(".css"));
+    const jF = proj.files.find((f) => f.name.endsWith(".js"));
+    if (hF) proj.html = hF.content;
+    if (cF) proj.css = cF.content;
+    if (jF) proj.js = jF.content;
+    saveProjects();
+    state.previewConsoleLogs = [];
+    window.showToast(`🤖 Cursor AI fixed ${parsed.files.length} file(s)!`, "success");
+  } catch (e) {
+    window.showToast("Auto-Fix failed: " + e.message, "error");
+  }
+  state.previewFixing = false;
+  window.render();
+};
+
 function renderPreview() {
   const proj = getActiveProject();
   if (!proj) return `<div class="wevlo-card p-8 text-center text-xs text-muted">Please create a project first.</div>`;
@@ -1271,6 +1343,7 @@ function renderPreview() {
   }
   const doc = buildConsoleInjectedHtml(htmlBody, cssBody, jsBody);
   const w = { phone: "max-w-[360px]", tablet: "max-w-[700px]", desktop: "max-w-full" }[state.previewDevice];
+  const hasErr = (state.previewConsoleLogs || []).some((l) => l.level === "error");
 
   if (!window.__wevloPreviewConsoleBound) {
     window.__wevloPreviewConsoleBound = true;
@@ -1280,7 +1353,9 @@ function renderPreview() {
       if (state.previewConsoleLogs.length > 60) state.previewConsoleLogs.shift();
       const box = document.getElementById("previewConsoleBody");
       const badge = document.getElementById("previewConsoleCount");
+      const fixBtn = document.getElementById("previewConsoleFixBtn");
       if (badge) badge.textContent = state.previewConsoleLogs.length;
+      if (fixBtn && ev.data.level === "error") fixBtn.classList.remove("hidden");
       if (box) {
         const cls = ev.data.level === "error" ? "console-err" : ev.data.level === "warn" ? "console-warn" : "console-info";
         const row = document.createElement("div");
@@ -1298,7 +1373,7 @@ function renderPreview() {
       <div class="flex items-center gap-2">
         <button onclick="state.previewConsoleOpen=!state.previewConsoleOpen; render()" class="px-3 py-1.5 rounded-xl surface-soft border border-soft text-xs font-bold flex items-center gap-1.5">
           <span>&gt;_ Console</span>
-          <span id="previewConsoleCount" class="px-1.5 py-0.5 rounded-full bg-violet-600 text-white text-[10px]">${state.previewConsoleLogs.length}</span>
+          <span id="previewConsoleCount" class="px-1.5 py-0.5 rounded-full ${hasErr ? "bg-rose-600" : "bg-violet-600"} text-white text-[10px]">${state.previewConsoleLogs.length}</span>
         </button>
         <div class="flex gap-1 surface-soft p-1 rounded-2xl border border-soft">
           ${["phone", "tablet", "desktop"].map((d) => `<button onclick="state.previewConsoleLogs=[]; state.previewDevice='${d}';render()" class="px-3 py-1.5 rounded-xl text-xs font-bold capitalize ${state.previewDevice === d ? "btn-purple" : "text-muted"}">${d}</button>`).join("")}
@@ -1310,9 +1385,12 @@ function renderPreview() {
     </div>
     ${state.previewConsoleOpen ? `
     <div class="wevlo-card overflow-hidden">
-      <div class="px-4 py-2.5 bg-[#17142e] text-white flex justify-between items-center text-xs font-bold">
+      <div class="px-4 py-2.5 bg-[#17142e] text-white flex justify-between items-center text-xs font-bold gap-2">
         <span>Live JavaScript Console</span>
-        <button onclick="state.previewConsoleLogs=[]; render()" class="text-rose-400">Clear</button>
+        <div class="flex items-center gap-2">
+          <button id="previewConsoleFixBtn" onclick="autoFixPreviewConsoleErrors()" class="${hasErr ? "" : "hidden"} ai-pill px-3 py-1 rounded-lg text-[10px] font-extrabold">${state.previewFixing ? "Fixing..." : "🤖 Cursor Auto-Fix"}</button>
+          <button onclick="state.previewConsoleLogs=[]; render()" class="text-rose-400">Clear</button>
+        </div>
       </div>
       <div id="previewConsoleBody" class="console-panel max-h-48 overflow-y-auto">
         ${state.previewConsoleLogs.length === 0 ? `<div class="console-line text-slate-500">No console logs yet...</div>` : state.previewConsoleLogs.map((l) => `<div class="console-line ${l.level === "error" ? "console-err" : l.level === "warn" ? "console-warn" : "console-info"}">[${escapeHtmlAttr(l.time)}] ${escapeHtmlAttr(l.text)}</div>`).join("")}
@@ -1330,7 +1408,6 @@ function renderSettings() {
 
   return `
     <div class="space-y-4 max-w-2xl mx-auto">
-      <!-- Developer Profile -->
       <div class="wevlo-card p-5 space-y-4 text-xs">
         <div class="flex items-center gap-3 pb-2 border-b border-soft">
           <span class="w-10 h-10 rounded-2xl icon-box-purple flex items-center justify-center"><i data-lucide="user" class="w-5 h-5"></i></span>
@@ -1352,13 +1429,12 @@ function renderSettings() {
         <button onclick="saveUserProfile()" class="w-full sm:w-auto btn-purple px-6 py-3 rounded-2xl font-bold">Save Profile</button>
       </div>
 
-      <!-- Universal AI Assistant Settings (Auto Live Model Discovery + Free Filter) -->
       <div class="wevlo-card p-5 space-y-4 text-xs">
         <div class="flex items-center justify-between gap-2 pb-2 border-b border-soft">
           <div class="flex items-center gap-3">
             <span class="w-10 h-10 rounded-2xl ai-pill flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
             <div>
-              <h2 class="text-base font-extrabold">AI Assistant (Auto Model Loader)</h2>
+              <h2 class="text-base font-extrabold">Cursor AI Assistant (Auto Model Loader)</h2>
               <p class="text-[11px] text-muted">API Key দিলেই সব ফ্রি ও পেইড মডেল অটোমেটিক চলে আসবে!</p>
             </div>
           </div>
@@ -1382,7 +1458,6 @@ function renderSettings() {
             </div>
           </div>
 
-          <!-- Auto-Fetched Live Model Selector -->
           <div class="sm:col-span-2 p-3.5 rounded-2xl surface-soft border border-soft space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-extrabold text-violet-700">3. Choose Model (${shownModels.length} available)</span>
@@ -1416,7 +1491,6 @@ function renderSettings() {
         <div id="aiTestResult" class="hidden p-3 rounded-2xl border border-soft text-xs font-bold"></div>
       </div>
 
-      <!-- Cloud Sync & Full Studio Backup + Export ALL ZIP -->
       <div class="wevlo-card p-5 space-y-3.5 text-xs">
         <div class="flex items-center justify-between pb-2 border-b border-soft">
           <div>
@@ -1434,7 +1508,6 @@ function renderSettings() {
         </div>
       </div>
 
-      <!-- Accounts & Cloud Connections -->
       <div class="wevlo-card p-5 space-y-3 text-xs">
         <h2 class="text-base font-extrabold pb-2 border-b border-soft">Accounts &amp; Cloud Connections</h2>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1696,7 +1769,7 @@ window.fetchAiModelsNow = async (silent = false) => {
     const models = await fetchAvailableAiModels({ provider, apiKey, baseUrl, model: curModel });
     let nextModel = curModel;
     if (!models.some((m) => m.id === curModel)) {
-      const preferred = models.find((m) => m.isFree && /flash|lite|coder|llama|deepseek/i.test(m.id)) || models.find((m) => m.isFree) || models[0];
+      const preferred = models.find((m) => m.isFree && /hydrogen|neon|flash|lite|coder|llama|deepseek/i.test(m.id)) || models.find((m) => m.isFree) || models[0];
       nextModel = preferred?.id || curModel;
     }
     saveAiConfig({ provider, apiKey, baseUrl, model: nextModel });
@@ -1904,4 +1977,4 @@ window.render = function render() {
 
 window.render();
 if (state.githubToken) window.loadGithubRepos().then(() => window.render());
-// === END: app.js — PART 2 OF 2 ===
+// === END: app.js — PART 3 OF 3 ===
