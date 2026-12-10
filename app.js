@@ -1,4 +1,4 @@
-// === START: app.js — PART 1 OF 3 ===
+// === START: app.js — PART 1 OF 2 ===
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
@@ -24,6 +24,8 @@ import {
   openQrShareModal,
   getAiConfig,
   saveAiConfig,
+  getCachedAiModels,
+  fetchAvailableAiModels,
   testStudioAI,
   callStudioAI,
   generatePrivacyPolicyText
@@ -51,11 +53,19 @@ try {
   console.warn("Firebase init error:", err.message);
 }
 
+function safeJsonParse(raw, fallback) {
+  try {
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 // ======================================================
-// 2. Global State (Personal Studio + Cloud Sync + Build History)
+// 2. Global State
 // ======================================================
-const savedProfile = JSON.parse(localStorage.getItem("wevlo_profile") || "null");
-const savedGhSession = JSON.parse(localStorage.getItem("wevlo_gh_session") || "null");
+const savedProfile = safeJsonParse(localStorage.getItem("wevlo_profile"), null);
+const savedGhSession = safeJsonParse(localStorage.getItem("wevlo_gh_session"), null);
 
 const state = {
   route: window.location.hash || "#/",
@@ -63,7 +73,7 @@ const state = {
   user: null,
   profile: savedProfile || { name: "", pkgPrefix: "com.wevlo" },
   githubToken: sessionStorage.getItem("wevlo_gh_token") || null,
-  githubUser: JSON.parse(sessionStorage.getItem("wevlo_gh_user") || "null"),
+  githubUser: safeJsonParse(sessionStorage.getItem("wevlo_gh_user"), null),
   githubRepos: [],
   repoFilter: "",
   selectedGhRepo: savedGhSession?.repo || "",
@@ -73,13 +83,16 @@ const state = {
   ghManualFw: savedGhSession?.manualFw || null,
   ghIdeOpen: false,
   newRepoLang: "java",
-  projects: JSON.parse(localStorage.getItem("wevlo_projects") || "[]"),
+  projects: safeJsonParse(localStorage.getItem("wevlo_projects"), []),
   projSearch: "",
   activeProjectId: localStorage.getItem("wevlo_active_project") || null,
-  activities: JSON.parse(localStorage.getItem("wevlo_activities") || "[]"),
-  files: JSON.parse(localStorage.getItem("wevlo_files") || "[]"),
-  buildHistory: JSON.parse(localStorage.getItem("wevlo_build_history") || "[]"),
+  activities: safeJsonParse(localStorage.getItem("wevlo_activities"), []),
+  files: safeJsonParse(localStorage.getItem("wevlo_files"), []),
+  buildHistory: safeJsonParse(localStorage.getItem("wevlo_build_history"), []),
   lastCloudSync: localStorage.getItem("wevlo_last_sync") || "",
+  aiModelsLoading: false,
+  aiModelsFreeOnly: false,
+  aiModelsError: "",
   previewDevice: "phone",
   previewConsoleOpen: false,
   previewConsoleLogs: [],
@@ -580,11 +593,9 @@ window.confirmCreateProject = () => {
   window.closeNewProjectModal();
   window.navigate(state.modalType === "webview" ? "#/web2app" : "#/editor");
 };
-// === END: app.js — PART 1 OF 3 ===
-// === START: app.js — PART 2 OF 3 ===
 
 // ======================================================
-// 6. GitHub REST API (No-Cache) & Pro Web2App / HTML APK Pipeline
+// 6. GitHub REST API & Pro Web2App / HTML APK Pipeline
 // ======================================================
 function toBase64(str) {
   let bin = "";
@@ -900,9 +911,11 @@ async function runGithubApkPipeline({ repoName, appName, pkgName, versionName = 
     logs.innerHTML += `<div class="text-rose-600 font-bold">${escapeXml(e.message)}</div>`;
   }
 }
+// === END: app.js — PART 1 OF 2 ===
+// === START: app.js — PART 2 OF 2 ===
 
 // ======================================================
-// 7. Mobile-First Studio Pages (Dashboard, Projects, Build APK)
+// 7. Mobile-First Studio Pages
 // ======================================================
 function renderDashboard() {
   const c = state.projects.length;
@@ -929,7 +942,6 @@ function renderDashboard() {
       <span class="btn-purple px-3.5 py-2 rounded-xl text-xs font-bold shrink-0">Open IDE →</span>
     </div>` : ""}
 
-    <!-- Pro Mobile Hero Card -->
     <div class="hero-lavender rounded-[28px] p-5 sm:p-7 relative overflow-hidden">
       <div class="flex items-start justify-between gap-3">
         <div class="space-y-2 max-w-xl">
@@ -940,7 +952,7 @@ function renderDashboard() {
             Build &amp; Update Apps <span class="text-violet-700">From Mobile</span>
           </h1>
           <p class="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Java, Kotlin, Flutter, Capacitor &amp; Python — Google AI Studio ও যেকোনো AI API, লাইভ GitHub Error Console, Fixed Keystore ও ZIP Export!
+            Java, Kotlin, Flutter, Capacitor &amp; Python — Auto AI Models, Live GitHub Error Console, Fixed Keystore ও ZIP Export!
           </p>
         </div>
         <div class="icon-box-purple w-12 h-12 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center shrink-0">
@@ -958,7 +970,6 @@ function renderDashboard() {
       </div>
     </div>
 
-    <!-- Mobile Horizontal Quick Action Chips -->
     <div class="flex md:hidden items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
       <button onclick="navigate('#/github-build')" class="surface-card px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 shrink-0 active:scale-95 transition">
         <i data-lucide="upload-cloud" class="w-4 h-4 text-violet-600"></i> Import ZIP
@@ -974,7 +985,6 @@ function renderDashboard() {
       </button>
     </div>
 
-    <!-- Bento Stats Grid -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div onclick="navigate('#/projects')" class="wevlo-card wevlo-card-hover p-4 flex items-center gap-3 cursor-pointer">
         <span class="w-11 h-11 rounded-2xl bg-violet-500/12 text-violet-600 flex items-center justify-center shrink-0"><i data-lucide="folder" class="w-5 h-5"></i></span>
@@ -994,7 +1004,6 @@ function renderDashboard() {
       </div>
     </div>
 
-    <!-- Swipeable Multi-Language Carousel -->
     <div class="space-y-2.5">
       <div class="flex items-center justify-between px-1">
         <h2 class="font-extrabold text-sm sm:text-base flex items-center gap-2"><i data-lucide="cpu" class="w-4 h-4 text-violet-600"></i> Multi-Language Studio</h2>
@@ -1012,7 +1021,6 @@ function renderDashboard() {
       </div>
     </div>
 
-    <!-- Quick Tools Grid -->
     <div class="wevlo-card p-4 sm:p-5 space-y-3">
       <h2 class="font-extrabold text-sm sm:text-base flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-600"></i> Quick Tools</h2>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -1024,7 +1032,7 @@ function renderDashboard() {
           ["Build APK", "Permissions + APK", "smartphone", "bg-rose-500/12 text-rose-500", "navigate('#/build')"],
           ["Build History", "APKs & QR Share", "history", "bg-indigo-500/12 text-indigo-600", "navigate('#/builds')"],
           ["Templates", "Ready Starter Apps", "layout-grid", "bg-amber-500/12 text-amber-500", "navigate('#/templates')"],
-          ["AI & Settings", "All Free/Paid Keys", "settings", "bg-cyan-500/12 text-cyan-600", "navigate('#/settings')"]
+          ["AI & Settings", "Auto Models + Keys", "settings", "bg-cyan-500/12 text-cyan-600", "navigate('#/settings')"]
         ].map(([l, sub, ic, bg, act]) => `
           <button onclick="${act}" class="surface-soft border border-soft wevlo-card-hover rounded-2xl p-3 flex sm:flex-col items-center sm:text-center gap-3 sm:gap-2 text-left">
             <span class="w-10 h-10 rounded-xl ${bg} flex items-center justify-center shrink-0"><i data-lucide="${ic}" class="w-5 h-5"></i></span>
@@ -1148,8 +1156,6 @@ function renderBuildApk() {
       <div id="buildProjLog" class="hidden border border-soft rounded-2xl p-4"></div>
     </div>`;
 }
-// === END: app.js — PART 2 OF 3 ===
-// === START: app.js — PART 3 OF 3 ===
 
 function renderWeb2App() {
   const w = state.web2app;
@@ -1312,6 +1318,9 @@ function renderSettings() {
   const pr = state.profile;
   const ai = getAiConfig();
   const activeProv = AI_PROVIDERS.find((p) => p.id === (ai.provider || "gemini")) || AI_PROVIDERS[0];
+  const allModels = getCachedAiModels(activeProv.id);
+  const shownModels = state.aiModelsFreeOnly ? allModels.filter((m) => m.isFree) : allModels;
+  const selectedModel = ai.model || activeProv.defaultModel;
 
   return `
     <div class="space-y-4 max-w-2xl mx-auto">
@@ -1337,14 +1346,14 @@ function renderSettings() {
         <button onclick="saveUserProfile()" class="w-full sm:w-auto btn-purple px-6 py-3 rounded-2xl font-bold">Save Profile</button>
       </div>
 
-      <!-- Universal AI Assistant Settings (Google AI Studio + ALL Free & Paid APIs) -->
+      <!-- Universal AI Assistant Settings (Auto Live Model Discovery + Free Filter) -->
       <div class="wevlo-card p-5 space-y-4 text-xs">
         <div class="flex items-center justify-between gap-2 pb-2 border-b border-soft">
           <div class="flex items-center gap-3">
             <span class="w-10 h-10 rounded-2xl ai-pill flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-5 h-5"></i></span>
             <div>
-              <h2 class="text-base font-extrabold">AI Assistant (Free &amp; Paid APIs)</h2>
-              <p class="text-[11px] text-muted">Google AI Studio, OpenRouter, Groq, DeepSeek, OpenAI, Claude বা Custom API</p>
+              <h2 class="text-base font-extrabold">AI Assistant (Auto Model Loader)</h2>
+              <p class="text-[11px] text-muted">API Key দিলেই সব ফ্রি ও পেইড মডেল অটোমেটিক চলে আসবে!</p>
             </div>
           </div>
           ${activeProv.keyUrl ? `<a href="${escapeHtmlAttr(activeProv.keyUrl)}" target="_blank" class="px-3 py-1.5 rounded-xl bg-violet-500/12 text-violet-700 font-bold shrink-0">Get Key ↗</a>` : ""}
@@ -1352,30 +1361,41 @@ function renderSettings() {
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div class="sm:col-span-2">
-            <label class="font-bold text-muted">Select AI Provider</label>
+            <label class="font-bold text-muted">1. Select AI Provider</label>
             <select id="aiProvSel" onchange="onAiProviderChange(this.value)" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-bold">
               ${AI_PROVIDERS.map((p) => `<option value="${escapeHtmlAttr(p.id)}" ${activeProv.id === p.id ? "selected" : ""}>${escapeHtmlAttr(p.name)}</option>`).join("")}
             </select>
           </div>
 
-          <div>
-            <label class="font-bold text-muted">Model Name</label>
-            <input id="aiModelInp" value="${escapeHtmlAttr(ai.model || activeProv.defaultModel)}" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-mono"/>
-          </div>
-
-          <div>
-            <label class="font-bold text-muted">API Key (Stored Locally Only)</label>
+          <div class="sm:col-span-2">
+            <label class="font-bold text-muted">2. Paste API Key (Auto-loads all models!)</label>
             <div class="flex gap-1.5 mt-1">
-              <input id="aiKeyInp" type="password" value="${escapeHtmlAttr(ai.apiKey || "")}" placeholder="${escapeHtmlAttr(activeProv.keyHint)}" class="studio-input flex-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-mono"/>
+              <input id="aiKeyInp" type="password" value="${escapeHtmlAttr(ai.apiKey || "")}" oninput="onAiKeyAutoFetch(this.value)" placeholder="${escapeHtmlAttr(activeProv.keyHint)}" class="studio-input flex-1 border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-mono"/>
               <button type="button" onclick="const i=document.getElementById('aiKeyInp'); i.type=i.type==='password'?'text':'password'" class="px-3 border border-soft rounded-2xl">👁</button>
+              <button type="button" onclick="fetchAiModelsNow(false)" class="btn-purple px-3.5 rounded-2xl font-bold shrink-0">${state.aiModelsLoading ? "..." : "🔄 Models"}</button>
             </div>
           </div>
 
-          ${(activeProv.models || []).length ? `
-          <div class="sm:col-span-2 flex flex-wrap gap-1.5">
-            <span class="text-[10px] text-muted font-bold self-center mr-1">Presets:</span>
-            ${activeProv.models.map((m) => `<button type="button" data-m="${escapeHtmlAttr(m)}" onclick="document.getElementById('aiModelInp').value=this.dataset.m" class="px-2.5 py-1 rounded-xl surface-soft border border-soft text-[10px] font-mono font-bold hover:border-violet-500">${escapeHtmlAttr(m)}</button>`).join("")}
-          </div>` : ""}
+          <!-- Auto-Fetched Live Model Selector -->
+          <div class="sm:col-span-2 p-3.5 rounded-2xl surface-soft border border-soft space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-extrabold text-violet-700">3. Choose Model (${shownModels.length} available)</span>
+              <label class="flex items-center gap-1.5 cursor-pointer text-[11px] font-bold">
+                <input type="checkbox" ${state.aiModelsFreeOnly ? "checked" : ""} onchange="state.aiModelsFreeOnly=this.checked; render()" class="accent-emerald-600 w-4 h-4"/>
+                <span>🆓 Free Models Only</span>
+              </label>
+            </div>
+            ${state.aiModelsLoading ? `<div class="py-2 flex items-center gap-2 text-muted"><span class="spinner"></span> Fetching available models from ${escapeHtmlAttr(activeProv.id)}...</div>` : ""}
+            ${state.aiModelsError ? `<div class="text-[11px] text-rose-500 font-bold">${escapeHtmlAttr(state.aiModelsError)}</div>` : ""}
+            <select id="aiModelSelect" onchange="selectFetchedAiModel(this.value)" class="studio-input w-full border border-soft rounded-2xl px-3.5 py-2.5 bg-transparent font-bold">
+              ${shownModels.map((m) => `<option value="${escapeHtmlAttr(m.id)}" ${m.id === selectedModel ? "selected" : ""}>${m.isFree ? "🆓 " : "💎 "}${escapeHtmlAttr(m.label || m.id)}</option>`).join("")}
+              ${!shownModels.some((m) => m.id === selectedModel) ? `<option value="${escapeHtmlAttr(selectedModel)}" selected>✓ ${escapeHtmlAttr(selectedModel)}</option>` : ""}
+            </select>
+            <div>
+              <label class="text-[10px] font-bold text-muted">Selected Model ID (Editable):</label>
+              <input id="aiModelInp" value="${escapeHtmlAttr(selectedModel)}" oninput="selectFetchedAiModel(this.value, true)" class="studio-input w-full mt-1 border border-soft rounded-2xl px-3.5 py-2 bg-transparent font-mono text-xs"/>
+            </div>
+          </div>
 
           <div class="sm:col-span-2">
             <label class="font-bold text-muted">API Endpoint / Base URL ${activeProv.id === "custom" ? "(Required for Custom AI)" : "(Optional override)"}</label>
@@ -1385,12 +1405,12 @@ function renderSettings() {
 
         <div class="flex flex-wrap gap-2">
           <button onclick="saveAiSettings()" class="ai-pill px-6 py-3 rounded-2xl font-bold">Save AI Settings</button>
-          <button onclick="testAiKeySettings()" class="surface-soft border border-soft px-5 py-3 rounded-2xl font-bold">⚡ Test API Key</button>
+          <button onclick="testAiKeySettings()" class="surface-soft border border-soft px-5 py-3 rounded-2xl font-bold">⚡ Test Selected Model</button>
         </div>
         <div id="aiTestResult" class="hidden p-3 rounded-2xl border border-soft text-xs font-bold"></div>
       </div>
 
-      <!-- Firebase Cloud Sync & Full Studio Backup + Export ALL ZIP -->
+      <!-- Cloud Sync & Full Studio Backup + Export ALL ZIP -->
       <div class="wevlo-card p-5 space-y-3.5 text-xs">
         <div class="flex items-center justify-between pb-2 border-b border-soft">
           <div>
@@ -1635,6 +1655,7 @@ window.saveUserProfile = () => {
 window.onAiProviderChange = (provId) => {
   const meta = AI_PROVIDERS.find((p) => p.id === provId) || AI_PROVIDERS[0];
   const cur = getAiConfig();
+  state.aiModelsError = "";
   saveAiConfig({
     ...cur,
     provider: meta.id,
@@ -1644,6 +1665,58 @@ window.onAiProviderChange = (provId) => {
   window.render();
 };
 
+let aiAutoFetchTimer = null;
+window.onAiKeyAutoFetch = (val) => {
+  const cur = getAiConfig();
+  saveAiConfig({ ...cur, apiKey: val.trim() });
+  clearTimeout(aiAutoFetchTimer);
+  if (val.trim().length >= 12) {
+    aiAutoFetchTimer = setTimeout(() => window.fetchAiModelsNow(true), 650);
+  }
+};
+
+window.fetchAiModelsNow = async (silent = false) => {
+  const provider = document.getElementById("aiProvSel")?.value || getAiConfig().provider || "gemini";
+  const meta = AI_PROVIDERS.find((p) => p.id === provider) || AI_PROVIDERS[0];
+  const apiKey = document.getElementById("aiKeyInp")?.value.trim() || getAiConfig().apiKey || "";
+  const baseUrl = document.getElementById("aiBaseUrlInp")?.value.trim() || meta.baseUrl;
+  const curModel = document.getElementById("aiModelInp")?.value.trim() || getAiConfig().model || meta.defaultModel;
+
+  state.aiModelsLoading = true;
+  state.aiModelsError = "";
+  if (!silent) window.render();
+
+  try {
+    const models = await fetchAvailableAiModels({ provider, apiKey, baseUrl, model: curModel });
+    let nextModel = curModel;
+    if (!models.some((m) => m.id === curModel)) {
+      const preferred = models.find((m) => m.isFree && /flash|lite|coder|llama|deepseek/i.test(m.id)) || models.find((m) => m.isFree) || models[0];
+      nextModel = preferred?.id || curModel;
+    }
+    saveAiConfig({ provider, apiKey, baseUrl, model: nextModel });
+    state.aiModelsLoading = false;
+    window.render();
+    window.showToast(`✓ ${models.length}টি মডেল লোড হয়েছে!`, "success");
+  } catch (err) {
+    state.aiModelsLoading = false;
+    state.aiModelsError = err.message;
+    window.render();
+    if (!silent) window.showToast(err.message, "error");
+  }
+};
+
+window.selectFetchedAiModel = (modelId, skipRender = false) => {
+  const cur = getAiConfig();
+  const clean = (modelId || "").trim();
+  if (!clean) return;
+  saveAiConfig({ ...cur, model: clean });
+  const inp = document.getElementById("aiModelInp");
+  if (inp && inp.value !== clean) inp.value = clean;
+  if (!skipRender) {
+    window.showToast(`✓ Selected: ${clean}`, "success");
+  }
+};
+
 window.saveAiSettings = () => {
   const provider = document.getElementById("aiProvSel")?.value || "gemini";
   const meta = AI_PROVIDERS.find((p) => p.id === provider) || AI_PROVIDERS[0];
@@ -1651,7 +1724,7 @@ window.saveAiSettings = () => {
   const apiKey = document.getElementById("aiKeyInp")?.value.trim() || "";
   const baseUrl = document.getElementById("aiBaseUrlInp")?.value.trim() || meta.baseUrl;
   saveAiConfig({ provider, model, apiKey, baseUrl });
-  window.showToast("AI Settings saved locally!", "success");
+  window.showToast(`Saved (${model})!`, "success");
 };
 
 window.testAiKeySettings = async () => {
@@ -1660,15 +1733,15 @@ window.testAiKeySettings = async () => {
   if (resBox) {
     resBox.classList.remove("hidden");
     resBox.className = "p-3 rounded-2xl border border-soft text-xs font-bold";
-    resBox.innerHTML = `<span class="spinner"></span> Testing AI API connection...`;
+    resBox.innerHTML = `<span class="spinner"></span> Testing ${escapeXml(getAiConfig().model)}...`;
   }
   try {
     const out = await testStudioAI(getAiConfig());
     if (resBox) {
       resBox.className = "p-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 text-xs font-bold";
-      resBox.textContent = `✓ Connected! AI replied: ${out.slice(0, 80)}`;
+      resBox.textContent = `✓ Working (${getAiConfig().model})! Reply: ${out.slice(0, 80)}`;
     }
-    window.showToast("AI API Key is working!", "success");
+    window.showToast("AI Model is working!", "success");
   } catch (err) {
     if (resBox) {
       resBox.className = "p-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 text-rose-600 text-xs font-bold";
@@ -1808,6 +1881,6 @@ window.render = function render() {
   if (window.lucide) window.lucide.createIcons();
 };
 
+window.render();
 if (state.githubToken) window.loadGithubRepos().then(() => window.render());
-else window.render();
-// === END: app.js — PART 3 OF 3 ===
+// === END: app.js — PART 2 OF 2 ===
