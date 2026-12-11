@@ -1,106 +1,57 @@
 /**
-/**
- * Wevlo AI Studio - Core Security Rules & AI Engine
- * Integrated with Tournament, Wallet & Cloud Firestore Security
+ * Wevlo Studio Pro - Core AI Engine & App Architecture Generator
+ * Dedicated for Android (Java/Kotlin), Flutter, and Web App Building
  */
 
 (function () {
-  const firestoreRulesConfig = `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
-
-    match /users/{uid} {
-      allow read: if isOwner(uid);
-      allow create: if isOwner(uid)
-        && request.resource.data.deposit == 0
-        && request.resource.data.winning == 0
-        && request.resource.data.referBonusGiven == false;
-      allow update: if isOwner(uid)
-        && !request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['deposit', 'winning', 'referBonusGiven', 'referredBy']);
-
-      match /transactions/{txId} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid)
-          && request.resource.data.type == 'Withdraw'
-          && request.resource.data.status == 'Pending'
-          && request.resource.data.amount >= 100;
-      }
-    }
-
-    match /categories/{id} { allow read: if true; allow write: if false; }
-    match /matches/{id} { allow read: if true; allow write: if false; }
-    match /shop_items/{id} { allow read: if true; allow write: if false; }
-    match /notifications/{id} { allow read: if true; allow write: if false; }
-    match /settings/{docId} { allow read: if true; allow write: if false; }
-
-    match /match_participants/{partId} {
-      allow read: if true;
-      allow create: if signedIn()
-        && request.resource.data.joinedBy == request.auth.uid
-        && request.resource.data.kills == 0
-        && request.resource.data.win == 0;
-      allow update, delete: if false;
-    }
-
-    match /XNXANIKPAY/{id} { allow read, write: if false; }
-    match /autoPay/{trxId} { allow read, write: if false; }
-  }
-}`;
-
   window.WevloAIStudio = {
-    firestoreRules: firestoreRulesConfig,
+    version: "2.4.0",
+    engine: "Wevlo Neural Build Engine",
 
-    getRules: function () {
-      return this.firestoreRules;
+    // Android Manifest Permission templates
+    getCommonPermissions: function () {
+      return [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE"
+      ];
     },
 
-    downloadRules: function () {
-      try {
-        const blob = new Blob([this.firestoreRules], { type: 'text/plain;charset=utf-8' });
-        if (window.saveAs) {
-          window.saveAs(blob, 'firestore.rules');
-        } else {
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = 'firestore.rules';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(a.href);
-        }
-      } catch (e) {
-        console.error('Download error:', e);
-        alert('Firestore rules copied to clipboard or ready for download!');
-      }
-    },
+    // Analyze Project Structure for Android/Web readiness
+    analyzeProject: function (files = []) {
+      const hasJava = files.some(f => (f.path || f.name || '').endsWith('.java'));
+      const hasKotlin = files.some(f => (f.path || f.name || '').endsWith('.kt'));
+      const hasWeb = files.some(f => (f.path || f.name || '').endsWith('.html'));
+      const hasGradle = files.some(f => (f.path || f.name || '').includes('build.gradle'));
 
-    analyzeSecurity: function () {
       return {
-        usersSecure: true,
-        antiTamper: 'Active (Deposit, Winning, Refer bonus protected)',
-        minimumWithdrawal: 100,
-        tournamentIntegrity: 'Active (Kills and wins set to 0 initially)',
-        paymentGatewayGuards: 'Active (autoPay & XNXANIKPAY write-locked)'
+        isAndroidReady: (hasJava || hasKotlin) && hasGradle,
+        framework: hasKotlin ? 'Android Kotlin' : hasJava ? 'Android Java' : hasWeb ? 'Web / Hybrid' : 'Android Multiplatform',
+        readyForBuild: hasGradle
       };
     },
 
+    // Process prompts specifically for Android & Web App Development
     processPrompt: function (promptText) {
       const lower = (promptText || '').toLowerCase();
-      if (lower.includes('rule') || lower.includes('firestore') || lower.includes('security')) {
-        return '🛡️ **Firestore Rules Analysis**: ইউজার ওয়ালেট টেম্পার-প্রুফ করা আছে (deposit/winning ক্লায়েন্ট থেকে মডিফাই অসম্ভব)। উইথড্রয়াল ন্যূনতম 100 টাকা এবং autoPay সুরক্ষিত লক রয়েছে।';
-      }
-      if (lower.includes('build') || lower.includes('apk') || lower.includes('gradle')) {
-        return '🚀 **Android Build Engine**: প্রজেক্ট গ্র্যাডল কনফিগারেশন রেডি আছে। Cloud Build ট্যাব থেকে এক ক্লিকে GitHub Actions দিয়ে APK বিল্ড ট্রিগার করতে পারেন।';
-      }
-      return '✨ **Wevlo AI Assistant**: আপনার প্রজেক্টের কোডবেস এবং সিকিউরিটি আর্কিটেকচার পুরোপুরি ভ্যালিডেট করা হয়েছে। নতুন কোনো ফিচার যোগ করতে চাইলে প্রম্পট লিখুন!';
-    }
-  };
 
-  // Global helper hook
-  window.downloadFirestoreRules = function () {
-    window.WevloAIStudio.downloadRules();
+      if (lower.includes('webview') || lower.includes('web to app')) {
+        return `📱 **WebView App Generator Ready!**\n\nআপনার ওয়েবসাইটের লিংক দিলে আমি সম্পূর্ণ জাভা বা কোটলিন কোড তৈরি করে দিচ্ছি। এতে ফাইল আপলোড, ডাউনলোডার, অফলাইন স্ক্রিন এবং পুল-টু-রিফ্রেশ ইনবিল্ট থাকবে।\n\nপ্রয়োজনীয় পারমিশন:\n\`\`\`xml\n<uses-permission android:name="android.permission.INTERNET" />\n<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n\`\`\``;
+      }
+
+      if (lower.includes('apk') || lower.includes('build') || lower.includes('gradle')) {
+        return `🚀 **GitHub Cloud Build Engine Active!**\n\n১. **GitHub Tab** এ যান।\n২. আপনার রিপোজিটরি ও ব্রাঞ্চ সিলেক্ট করুন।\n৩. **Trigger APK Build** বাটনে চাপ দিন। GitHub Actions স্বয়ংক্রিয়ভাবে JDK 17 দিয়ে সম্পূর্ণ Debug/Release APK কম্পাইল করে ডাউনলোড লিংক তৈরি করবে।`;
+      }
+
+      if (lower.includes('button') || lower.includes('layout') || lower.includes('design')) {
+        return `🎨 **UI/UX & Layout Assistant**:\nMaterial Design 3 কার্ড, বটম নেভিগেশন ভিউ কিংবা কাস্টম টুলবার তৈরির জন্য XML লেআউট প্রস্তুত করতে চান? আপনার স্ক্রিনের প্রয়োজনীয় এলিমেন্টগুলোর বিবরণ দিন, আমি পূর্ণাঙ্গ কোড লিখে দিচ্ছি।`;
+      }
+
+      return `✨ **Wevlo App Builder Assistant**:\nআপনার অ্যাপ বিল্ডারের সব ফাইল এখন প্রস্তুত ও সক্রিয়। আপনি নতুন স্ক্রিন (Activity/Fragment), ডেটাবেস সংযোগ (Firebase/SQLite) বা অ্যাপের ডিজাইন পরিবর্তন করতে যা চান বলুন!`;
+    }
   };
 })();
