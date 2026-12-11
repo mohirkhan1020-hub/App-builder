@@ -1,221 +1,117 @@
-/* Wevlo Studio IDE Styles */
+/* Wevlo Studio Pro Design System & Theme Engine */
+:root {
+  --bg-main: #f8fafc;
+  --text-main: #0f172a;
+  --card-bg: #ffffff;
+  --border-soft: #e2e8f0;
+  --glass-bg: rgba(255, 255, 255, 0.85);
+  --primary-color: #7c3aed;
+  --primary-hover: #6d28d9;
+}
+
+[data-theme="dark"] {
+  --bg-main: #0b0f19;
+  --text-main: #f8fafc;
+  --card-bg: #131b2e;
+  --border-soft: #1e293b;
+  --glass-bg: rgba(19, 27, 46, 0.85);
+}
+
 * {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-    background-color: #0f172a;
-    color: #f8fafc;
-    height: 100vh;
-    overflow: hidden;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  min-height: 100vh;
 }
 
-.app-container {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
+.app-bg {
+  background-color: var(--bg-main);
 }
 
-.studio-header {
-    height: 56px;
-    background-color: #1e293b;
-    border-bottom: 1px solid #334155;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 16px;
+.surface-card {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-soft);
 }
 
-.brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 600;
-    font-size: 18px;
-    color: #38bdf8;
+.surface-glass {
+  background-color: var(--glass-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
-.header-actions {
-    display: flex;
-    gap: 10px;
+.border-soft {
+  border-color: var(--border-soft);
 }
 
-.btn {
-    padding: 6px 14px;
-    border-radius: 6px;
-    border: none;
-    cursor: pointer;
-    font-weight: 500;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 14px;
+.text-main {
+  color: var(--text-main);
 }
 
-.btn-primary {
-    background-color: #3b82f6;
-    color: white;
+.text-muted {
+  color: #64748b;
 }
 
-.btn-secondary {
-    background-color: #334155;
-    color: #f8fafc;
+.icon-box-purple {
+  background: linear-gradient(135deg, #7c3aed, #a855f7);
+  color: white;
 }
 
-.workspace {
-    display: flex;
-    flex: 1;
-    overflow: hidden;
+.hero-lavender {
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.08), rgba(168, 85, 247, 0.12));
+  border: 1px solid rgba(124, 58, 237, 0.18);
 }
 
-.sidebar {
-    width: 240px;
-    background-color: #1e293b;
-    border-right: 1px solid #334155;
-    display: flex;
-    flex-direction: column;
+.btn-purple {
+  background: linear-gradient(135deg, #7c3aed, #6d28d9);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);
+  transition: all 0.2s ease;
 }
 
-.sidebar-header {
-    padding: 12px 16px;
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: #94a3b8;
-    border-bottom: 1px solid #334155;
+.btn-purple:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(124, 58, 237, 0.45);
 }
 
-.file-tree {
-    list-style: none;
-    overflow-y: auto;
-    flex: 1;
+.ai-pill {
+  background: linear-gradient(135deg, #7c3aed, #ec4899);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(124, 58, 237, 0.3);
 }
 
-.file-item {
-    padding: 10px 16px;
-    cursor: pointer;
-    font-size: 14px;
-    color: #cbd5e1;
-    border-left: 3px solid transparent;
+/* Bottom Nav Bar Floating Design */
+.mobile-bottom-nav {
+  background-color: var(--card-bg);
+  border-top: 1px solid var(--border-soft);
+  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.15);
 }
 
-.file-item:hover {
-    background-color: #334155;
+.nav-item-active {
+  color: #7c3aed !important;
+  font-weight: 700;
 }
 
-.file-item.active {
-    background-color: #334155;
-    border-left-color: #3b82f6;
-    color: #ffffff;
+.nav-item-active svg {
+  stroke: #7c3aed !important;
 }
 
-.editor-container {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    background-color: #0f172a;
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
-
-.editor-tabs {
-    height: 38px;
-    background-color: #1e293b;
-    border-bottom: 1px solid #334155;
-    display: flex;
-    align-items: center;
-    padding: 0 10px;
+::-webkit-scrollbar-track {
+  background: transparent;
 }
-
-.tab {
-    background-color: #0f172a;
-    padding: 6px 16px;
-    font-size: 13px;
-    border-top: 2px solid #3b82f6;
-    color: #f8fafc;
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 99px;
 }
-
-.code-editor {
-    flex: 1;
-    background-color: #0f172a;
-    color: #e2e8f0;
-    border: none;
-    padding: 16px;
-    font-family: 'Courier New', Courier, monospace;
-    font-size: 14px;
-    resize: none;
-    outline: none;
-    line-height: 1.5;
-}
-
-.ai-panel {
-    width: 320px;
-    background-color: #1e293b;
-    border-left: 1px solid #334155;
-    display: flex;
-    flex-direction: column;
-}
-
-.ai-header {
-    padding: 12px 16px;
-    font-weight: 600;
-    border-bottom: 1px solid #334155;
-    color: #38bdf8;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.ai-chat-log {
-    flex: 1;
-    padding: 16px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
-.ai-msg {
-    background-color: #334155;
-    padding: 10px 12px;
-    border-radius: 8px;
-    font-size: 13px;
-    line-height: 1.4;
-    color: #f8fafc;
-}
-
-.ai-msg.user-msg {
-    background-color: #2563eb;
-    align-self: flex-end;
-}
-
-.ai-input-box {
-    padding: 12px;
-    border-top: 1px solid #334155;
-    display: flex;
-    gap: 8px;
-}
-
-.ai-input-box input {
-    flex: 1;
-    background-color: #0f172a;
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 8px 12px;
-    color: #white;
-    font-size: 13px;
-    outline: none;
-}
-
-.ai-input-box button {
-    background-color: #3b82f6;
-    border: none;
-    border-radius: 6px;
-    width: 36px;
-    cursor: pointer;
-    color: white;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
+</style>
