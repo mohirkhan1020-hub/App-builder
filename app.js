@@ -2,6 +2,15 @@
  * Wevlo Studio Pro - Full Mobile SPA Engine & UI Controller
  */
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // Application State
 const StudioState = {
   currentRoute: window.location.hash || '#/',
@@ -91,6 +100,41 @@ window.triggerCloudBuild = function () {
 
 window.exportFullProjectZip = function () {
   alert('📦 Packaging Wevlo project files into complete ZIP...');
+};
+
+window.sendQuickPrompt = function (text) {
+  const input = document.getElementById('aiChatInput');
+  if (input) {
+    input.value = text;
+    window.handleSendAI();
+  }
+};
+
+window.handleSendAI = function () {
+  const input = document.getElementById('aiChatInput');
+  if (!input) return;
+  const query = input.value.trim();
+  if (!query) return;
+
+  StudioState.chatMessages.push({ sender: 'user', text: query });
+  input.value = '';
+
+  const aiReply = window.WevloAIStudio
+    ? window.WevloAIStudio.processPrompt(query)
+    : 'প্রসেসিং সম্পন্ন হয়েছে। আপনার সিকিউরিটি রুলস এক্টিভ আছে।';
+
+  setTimeout(() => {
+    StudioState.chatMessages.push({ sender: 'ai', text: aiReply });
+    const main = document.getElementById('mainAppContent');
+    if (main && StudioState.currentRoute === '#/ai') {
+      renderAIView(main);
+    }
+  }, 250);
+
+  const main = document.getElementById('mainAppContent');
+  if (main && StudioState.currentRoute === '#/ai') {
+    renderAIView(main);
+  }
 };
 
 // Dynamic View Renderers
@@ -186,7 +230,7 @@ function renderAIView(container) {
           ? 'bg-violet-600 text-white ml-6'
           : 'bg-violet-600/10 border border-violet-500/20 text-main mr-6'
       } text-xs leading-relaxed">
-        ${m.text}
+        ${escapeHtml(m.text)}
       </div>
     `
     )
@@ -223,15 +267,15 @@ function renderAIView(container) {
           <button onclick="sendQuickPrompt('How to build Android APK from GitHub?')" class="whitespace-nowrap px-3 py-1 rounded-full surface-card border border-soft text-muted hover:text-violet-400 transition">
             📱 Build APK
           </button>
-          <button onclick="sendQuickPrompt('Generate Tournament Participation model')" class="whitespace-nowrap px-3 py-1 rounded-full surface-card border border-soft text-muted hover:text-violet-400 transition">
-            🎮 Match Logic
+          <button onclick="sendQuickPrompt('Check tournament participants protection')" class="whitespace-nowrap px-3 py-1 rounded-full surface-card border border-soft text-muted hover:text-violet-400 transition">
+            🎮 Tournament Anti-cheat
           </button>
         </div>
 
-        <!-- Input Box -->
+        <!-- Input Bar -->
         <div class="flex items-center gap-2 pt-2 border-t border-soft">
-          <input id="aiInputPrompt" type="text" placeholder="Ask AI Studio anything..." class="flex-1 bg-black/20 border border-soft rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:border-violet-500" />
-          <button onclick="submitAiPrompt()" class="p-2.5 rounded-xl btn-purple text-xs font-bold active:scale-95 transition">
+          <input id="aiChatInput" type="text" placeholder="Ask AI Studio anything..." class="flex-1 bg-violet-600/5 border border-soft rounded-xl px-3.5 py-2 text-xs text-main focus:outline-none focus:border-violet-500" onkeydown="if(event.key==='Enter') handleSendAI()" />
+          <button onclick="handleSendAI()" class="btn-purple p-2.5 rounded-xl flex items-center justify-center active:scale-95 transition">
             <i data-lucide="send" class="w-4 h-4"></i>
           </button>
         </div>
@@ -239,44 +283,11 @@ function renderAIView(container) {
     </div>
   `;
 
-  const input = document.getElementById('aiInputPrompt');
-  if (input) {
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter') submitAiPrompt();
-    });
-  }
-}
-
-window.sendQuickPrompt = function (text) {
-  const input = document.getElementById('aiInputPrompt');
-  if (input) {
-    input.value = text;
-    submitAiPrompt();
-  }
-};
-
-window.submitAiPrompt = function () {
-  const input = document.getElementById('aiInputPrompt');
-  if (!input || !input.value.trim()) return;
-
-  const userText = input.value.trim();
-  input.value = '';
-
-  StudioState.chatMessages.push({ sender: 'user', text: userText });
-
-  const aiReply = window.WevloAIStudio
-    ? window.WevloAIStudio.processPrompt(userText)
-    : 'Rules verified and query processed.';
-
   setTimeout(() => {
-    StudioState.chatMessages.push({ sender: 'ai', text: aiReply });
-    renderCurrentRoute();
     const box = document.getElementById('aiChatBox');
     if (box) box.scrollTop = box.scrollHeight;
-  }, 400);
-
-  renderCurrentRoute();
-};
+  }, 50);
+}
 
 // 3. GitHub Build View
 function renderGitHubView(container) {
@@ -285,65 +296,64 @@ function renderGitHubView(container) {
       <div class="surface-card rounded-3xl p-5 border border-soft shadow-xl space-y-4">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2.5">
-            <div class="w-9 h-9 rounded-xl bg-violet-600/20 border border-violet-500/30 text-violet-400 flex items-center justify-center font-bold">
-              <i data-lucide="github" class="w-5 h-5"></i>
+            <div class="w-10 h-10 rounded-2xl bg-black/40 border border-soft flex items-center justify-center">
+              <i data-lucide="github" class="w-5 h-5 text-violet-400"></i>
             </div>
             <div>
-              <h3 class="font-bold text-sm">mohirkhan1020-hub / App-builder</h3>
-              <p class="text-[11px] text-muted">Branch: main &bull; Framework: Android Gradle</p>
+              <h3 class="font-extrabold text-sm">GitHub Cloud Build</h3>
+              <p class="text-[11px] text-muted">${StudioState.activeRepo}</p>
             </div>
           </div>
-          <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-violet-600/20 text-violet-400 border border-violet-500/30">Ready</span>
+          <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-violet-600/15 text-violet-400 border border-violet-500/30">main</span>
         </div>
 
-        <div class="bg-black/30 p-4 rounded-2xl border border-soft space-y-2 text-xs">
-          <div class="flex justify-between text-muted">
-            <span>JDK Version</span>
-            <span class="font-mono text-main font-bold">Java 17 (Temurin)</span>
+        <div class="bg-violet-600/5 p-4 rounded-2xl border border-soft space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-muted">Target Framework:</span>
+            <span class="font-bold text-violet-400">Android Native (Java/Gradle)</span>
           </div>
-          <div class="flex justify-between text-muted">
-            <span>Gradle Action</span>
-            <span class="font-mono text-main font-bold">./gradlew assembleDebug</span>
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-muted">Build Tool:</span>
+            <span class="font-bold">Gradle 8.5.2 / JDK 17</span>
           </div>
-          <div class="flex justify-between text-muted">
-            <span>Output Target</span>
-            <span class="font-mono text-emerald-400 font-bold">app-debug.apk</span>
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-muted">Output:</span>
+            <span class="font-bold text-emerald-400">app-debug.apk</span>
           </div>
         </div>
 
-        <button onclick="triggerCloudBuild()" class="w-full py-3 rounded-xl btn-purple text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition">
-          <i data-lucide="play" class="w-4 h-4 fill-current"></i> Run GitHub Actions Build
+        <button onclick="triggerCloudBuild()" class="w-full py-3 rounded-2xl btn-purple font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg active:scale-95 transition">
+          <i data-lucide="play" class="w-4 h-4 fill-current"></i> Trigger Cloud Build
         </button>
       </div>
     </div>
   `;
 }
 
-// 4. Apps / Code Editor View
+// 4. Apps / Code View
 function renderAppsView(container) {
-  const currentContent = window.WevloAIStudio ? window.WevloAIStudio.getRules() : '';
+  const rules = window.WevloAIStudio ? window.WevloAIStudio.getRules() : '';
   container.innerHTML = `
     <div class="space-y-4 animate-fade-in">
       <div class="surface-card rounded-3xl p-4 border border-soft shadow-xl space-y-3">
-        <div class="flex items-center justify-between pb-2 border-b border-soft">
+        <div class="flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="px-3 py-1 rounded-xl bg-violet-600/20 border border-violet-500/30 text-violet-400 text-xs font-mono font-bold">
-              firestore.rules
-            </span>
-            <span class="text-[11px] text-muted">Security Rules</span>
+            <i data-lucide="folder-code" class="w-5 h-5 text-violet-400"></i>
+            <h3 class="font-bold text-xs">Project Workspace</h3>
           </div>
-          <button onclick="downloadFirestoreRules()" class="px-3 py-1.5 rounded-xl btn-purple text-xs font-bold flex items-center gap-1.5">
-            <i data-lucide="download" class="w-3.5 h-3.5"></i> Download
+          <button onclick="downloadFirestoreRules()" class="px-2.5 py-1 rounded-xl hero-lavender text-violet-400 text-[11px] font-bold flex items-center gap-1">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i> Download Rules
           </button>
         </div>
 
-        <textarea id="appCodeArea" class="w-full h-80 bg-black/40 border border-soft rounded-2xl p-3 font-mono text-xs text-emerald-400 focus:outline-none focus:border-violet-500" spellcheck="false">${currentContent}</textarea>
-        
-        <div class="flex items-center justify-between text-xs text-muted">
-          <span>Protected: Users, Wallet, Match Results</span>
-          <button onclick="alert('Rules saved successfully!')" class="px-4 py-2 rounded-xl hero-lavender text-violet-400 font-bold hover:bg-violet-600/20">
-            Save File
-          </button>
+        <div class="flex items-center gap-2 py-1 overflow-x-auto text-xs">
+          <span class="px-3 py-1.5 rounded-xl bg-violet-600 text-white font-bold cursor-pointer">firestore.rules</span>
+          <span class="px-3 py-1.5 rounded-xl surface-card border border-soft text-muted cursor-pointer hover:text-main">ai_studio.js</span>
+          <span class="px-3 py-1.5 rounded-xl surface-card border border-soft text-muted cursor-pointer hover:text-main">app.js</span>
+        </div>
+
+        <div class="relative">
+          <textarea readonly class="w-full h-80 bg-black/50 p-3 rounded-2xl text-[11px] font-mono text-emerald-400 border border-soft focus:outline-none leading-relaxed">${escapeHtml(rules)}</textarea>
         </div>
       </div>
     </div>
@@ -355,35 +365,35 @@ function renderSettingsView(container) {
   container.innerHTML = `
     <div class="space-y-4 animate-fade-in">
       <div class="surface-card rounded-3xl p-5 border border-soft shadow-xl space-y-4">
-        <h3 class="font-bold text-sm">Studio Configuration</h3>
+        <h3 class="font-bold text-sm">Studio Settings</h3>
         
         <div class="space-y-3 text-xs">
-          <div class="flex items-center justify-between p-3 rounded-2xl bg-black/20 border border-soft">
+          <div class="flex items-center justify-between p-3 rounded-2xl bg-violet-600/5 border border-soft">
             <div>
-              <p class="font-bold">Dark Theme</p>
-              <p class="text-[11px] text-muted">Toggle between Dark and Light mode</p>
+              <p class="font-bold">Dark / Light Mode</p>
+              <p class="text-[11px] text-muted">Toggle UI theme appearance</p>
             </div>
-            <button onclick="toggleTheme()" class="px-3 py-1.5 rounded-xl hero-lavender text-violet-400 font-bold">
+            <button onclick="toggleTheme()" class="px-3 py-1.5 rounded-xl btn-purple text-xs font-bold">
               Toggle
             </button>
           </div>
 
-          <div class="flex items-center justify-between p-3 rounded-2xl bg-black/20 border border-soft">
+          <div class="flex items-center justify-between p-3 rounded-2xl bg-violet-600/5 border border-soft">
+            <div>
+              <p class="font-bold">Connected Repository</p>
+              <p class="text-[11px] text-muted">mohirkhan1020-hub/App-builder</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-400">ACTIVE</span>
+          </div>
+
+          <div class="flex items-center justify-between p-3 rounded-2xl bg-violet-600/5 border border-soft">
             <div>
               <p class="font-bold">Export Security Rules</p>
               <p class="text-[11px] text-muted">Download firestore.rules file</p>
             </div>
-            <button onclick="downloadFirestoreRules()" class="px-3 py-1.5 rounded-xl btn-purple font-bold">
+            <button onclick="downloadFirestoreRules()" class="px-3 py-1.5 rounded-xl hero-lavender text-violet-400 border border-violet-500/30 text-xs font-bold">
               Export
             </button>
-          </div>
-
-          <div class="flex items-center justify-between p-3 rounded-2xl bg-black/20 border border-soft">
-            <div>
-              <p class="font-bold">Developer Account</p>
-              <p class="text-[11px] text-muted">mohirkhan1020-hub</p>
-            </div>
-            <span class="text-emerald-400 font-bold">Connected</span>
           </div>
         </div>
       </div>
@@ -391,17 +401,13 @@ function renderSettingsView(container) {
   `;
 }
 
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-// Global initialization
+// Initialization on DOM Load
 window.addEventListener('DOMContentLoaded', () => {
   renderCurrentRoute();
   updateBottomNav();
+  if (window.lucide) {
+    lucide.createIcons();
+  }
 });
 
 window.addEventListener('hashchange', () => {
@@ -410,8 +416,6 @@ window.addEventListener('hashchange', () => {
   updateBottomNav();
 });
 
-// Immediately render in case DOM is already ready
-if (document.readyState !== 'loading') {
-  renderCurrentRoute();
-  updateBottomNav();
-}
+// Initial boot execution
+renderCurrentRoute();
+updateBottomNav();
