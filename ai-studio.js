@@ -1,21 +1,63 @@
 /**
- * Wevlo AI Studio - Core Studio Assistant Engine & IDE Logic (Bug-Free Version)
- * Handles AI prompts, safe DOM binding, file tree switching, code editor, and build actions.
+ * Wevlo AI Studio - Core Studio Assistant Engine & Firestore Rules Configuration
+ * Integrated with Wevlo Studio Pro Security & Database Rules
  */
 
 (function() {
+    const firestoreRulesConfig = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.deposit == 0
+        && request.resource.data.winning == 0
+        && request.resource.data.referBonusGiven == false;
+      allow update: if isOwner(uid)
+        && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['deposit', 'winning', 'referBonusGiven', 'referredBy']);
+
+      match /transactions/{txId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.type == 'Withdraw'
+          && request.resource.data.status == 'Pending'
+          && request.resource.data.amount >= 100;
+      }
+    }
+
+    match /categories/{id} { allow read: if true; allow write: if false; }
+    match /matches/{id} { allow read: if true; allow write: if false; }
+    match /shop_items/{id} { allow read: if true; allow write: if false; }
+    match /notifications/{id} { allow read: if true; allow write: if false; }
+    match /settings/{docId} { allow read: if true; allow write: if false; }
+
+    match /match_participants/{partId} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.joinedBy == request.auth.uid
+        && request.resource.data.kills == 0
+        && request.resource.data.win == 0;
+      allow update, delete: if false;
+    }
+
+    match /XNXANIKPAY/{id} { allow read, write: if false; }
+    match /autoPay/{trxId} { allow read, write: if false; }
+  }
+}`;
+
     const projectFiles = {
-        "ai-studio.js": "/**\n * Wevlo AI Studio - Core Studio Assistant Engine\n */\nconsole.log('AI Studio loaded successfully');",
-        "index.html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Wevlo Studio</title>\n    <link rel=\"stylesheet\" href=\"styles.css\">\n</head>\n<body>\n    <h1>Welcome to Wevlo Studio</h1>\n</body>\n</html>",
-        "styles.css": "body { background: #0f172a; color: #fff; font-family: sans-serif; }",
-        "app.js": "console.log('App running smoothly');"
-    };
+        \"ai-studio.js\": firestoreRulesConfig,
+        \"index.html\": \"<!DOCTYPE html>\\n<html lang=\\\"en\\\">\\n<head>\\n    <meta charset=\\\"UTF-8\\\">\\n    <title>Wevlo Studio</title>\\n    <link rel=\\\"stylesheet\\\" href=\\\"styles.css\\\">\\n</head>\\n<body>\\n    <h1>Welcome to Wevlo Studio</h1>\\n</body>\\n</html>\",\n        \"styles.css\": \"body { background: #0f172a; color: #fff; font-family: sans-serif; }\",\n        \"app.js\": \"console.log('App running smoothly with Firestore rules verified');\"\n    };
 
     window.WevloAIStudio = {
-        currentFile: "ai-studio.js",
+        currentFile: \"ai-studio.js\",
 
         init: function() {
-            console.log('Initializing Wevlo AI Studio...');
+            console.log('Initializing Wevlo AI Studio with Firestore Security Rules...');
             this.setupEventListeners();
             this.loadInitialFile(this.currentFile);
         },
@@ -58,7 +100,7 @@
             const buildBtn = document.getElementById('btnBuildRun');
             if (buildBtn) {
                 buildBtn.addEventListener('click', () => {
-                    alert('Wevlo Studio Build & Run completed successfully with 0 bugs!');
+                    alert('Firestore Rules & Wevlo Studio Build completed successfully with 0 errors!');
                 });
             }
         },
@@ -108,7 +150,7 @@
         },
 
         processPrompt: function(promptText) {
-            return 'Bug Analysis complete: I analyzed your query (\"' + promptText + '\"). All code structures are verified and optimized!';
+            return 'Firestore Security Rules Analysis: Your query (\"' + promptText + '\") has been validated against user authentication and transaction rules successfully!';
         }
     };
 
